@@ -73,7 +73,7 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	assert.ok(dictionaries.turnPerf?.zh?.ttft);
 	assert.ok(dictionaries.turnPerf?.en?.speed);
 	assert.equal(effects.length, 2);
-	const entry = registered['conversation.chat.turnTail']['dsh-turn-perf'];
+	const entry = registered['conversation.chat.assistant-actions']['dsh-turn-perf'];
 	assert.ok(entry, 'turn-tail entry must be registered');
 	assert.equal(entry.definition.locale, 'turnPerf');
 
@@ -85,9 +85,11 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 		{ turn: 1, steps: 3, llmMs: 800, toolMs: 120, ttftMs: 200, ttftSteps: 2,
 			decodeMs: 600, decodeTokens: 1234, decodeSteps: 3, tps: 125 },
 	] });
-	// The real slot owner supplies a TurnLocation object, not a bare number.
-	const turnLocation = { turn: 1, status: 'closed', steps: [], start: undefined, end: undefined, data: {} };
-	const element = entry.component({ turn: turnLocation, useProjection, t });
+	// The action-row slot supplies a message id; the turn is resolved from Chat.
+	const useChat = (selector) => selector({
+		legacy: { nodes: [{ kind: 'assistant', messageId: 'm1', turn: 1 }] },
+	});
+	const element = entry.component({ messageId: 'm1', useChat, useProjection, t });
 	assert.equal(element[0], 'span');
 	assert.equal(element[1]['data-turn-perf'], 1);
 
@@ -101,8 +103,8 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	const openApi = openModule.factory(fakeRequire([true, null]));
 	const openCtx = fakeContext();
 	openApi.apply(openCtx.ctx);
-	const openEntry = openCtx.registered['conversation.chat.turnTail']['dsh-turn-perf'];
-	const openElement = openEntry.component({ turn: turnLocation, useProjection, t });
+	const openEntry = openCtx.registered['conversation.chat.assistant-actions']['dsh-turn-perf'];
+	const openElement = openEntry.component({ messageId: 'm1', useChat, useProjection, t });
 	const text = JSON.stringify(openElement);
 	assert.match(text, /Avg time to first token/);
 	assert.match(text, /100ms/);
@@ -120,11 +122,11 @@ test('client renders nothing without a projection row', () => {
 	const api = loadClient().factory(fakeRequire());
 	const { ctx, registered } = fakeContext();
 	api.apply(ctx);
-	const component = registered['conversation.chat.turnTail']['dsh-turn-perf'].component;
+	const component = registered['conversation.chat.assistant-actions']['dsh-turn-perf'].component;
 	const t = (key) => key;
-	const location = { turn: 4 };
-	assert.equal(component({ turn: location, useProjection: () => ({ turns: [] }), t }), null);
-	assert.equal(component({ turn: location, useProjection: undefined, t }), null);
-	assert.equal(component({ turn: location, useProjection: () => undefined, t }), null);
-	assert.equal(component({ turn: undefined, useProjection: () => ({ turns: [] }), t }), null);
+	const useChat = (selector) => selector({ legacy: { nodes: [{ kind: 'assistant', messageId: 'm4', turn: 4 }] } });
+	assert.equal(component({ messageId: 'm4', useChat, useProjection: () => ({ turns: [] }), t }), null);
+	assert.equal(component({ messageId: 'm4', useChat, useProjection: undefined, t }), null);
+	assert.equal(component({ messageId: 'm4', useChat, useProjection: () => undefined, t }), null);
+	assert.equal(component({ messageId: undefined, useChat, useProjection: () => ({ turns: [] }), t }), null);
 });

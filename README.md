@@ -32,7 +32,7 @@ Reload the Web GUI once after installation. Browser-side changes only appear wit
   - first non-empty stream delta (surviving in-step retries) for TTFT
   - first token → assembled message on steps with provider usage for decode time and tokens
   - `tool/call` → `tool/result` for tool time
-- **Client** (`client.js`) injects one entry into the `conversation.chat.turnTail` slot and reads `useProjection('turnPerf')`. No Harness Client package is imported; all colors and fonts come from theme tokens.
+- **Client** (`client.js`) injects one entry into the `conversation.chat.assistant-actions` message-action row (beside the built-in token-usage pill and clock) and reads `useProjection('turnPerf')`. No Harness Client package is imported; all colors and fonts come from theme tokens.
 
 Throughput is `decodeTokens / (decodeMs / 1000)`, i.e. the same definition the built-in stats bar uses. Values are a whole-log projection, so paging and compaction do not change them; they survive a restart through the projection checkpoint cache.
 

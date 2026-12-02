@@ -32,7 +32,7 @@ dsh plugin --profile web add /dsh-turn-perf 的绝对路径
   - 首个非空流式 delta（步内重试不重置）算 TTFT
   - 首字 → 消息组装（且该步有提供方用量）算解码时间与输出 token
   - `tool/call` → `tool/result` 算工具时间
-- **Client**（`client.js`）向 `conversation.chat.turnTail` 插槽注册一项，读取 `useProjection('turnPerf')`；不导入任何 Harness Client 包，颜色字体全部走主题变量。
+- **Client**（`client.js`）向 `conversation.chat.assistant-actions` 消息操作栏（内置「用量」与时钟所在那一行）注册一项，读取 `useProjection('turnPerf')`；不导入任何 Harness Client 包，颜色字体全部走主题变量。
 
 速度为 `decodeTokens / (decodeMs / 1000)`，与内置统计条定义一致。数值来自全日志投影，分页与压缩不会改变它，并通过投影 checkpoint 在重启后保持。
 

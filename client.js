@@ -2,8 +2,9 @@
  * Client half of dsh-turn-perf — a per-turn performance pill in the Web GUI.
  *
  * Hand-written browser module (no build step): registers one entry into the
- * `conversation.chat.turnTail` list slot, i.e. the footer of each completed
- * Turn. Clicking the pill opens a trigger-anchored dialog with the same visual
+ * `conversation.chat.assistant-actions` list slot, i.e. the message action row
+ * beside the built-in token-usage pill and the clock. The owning Turn is
+ * resolved from the finalized message id. Clicking opens a trigger-anchored dialog with the same visual
  * language and placement behavior as the built-in stats/detail dialog:
  * a compact trigger button, a portaled panel above it, a title + rule, and a
  * two-column dl of label/value rows. Values come from the `turnPerf` session
@@ -163,10 +164,21 @@ window.__ModuleLoader__.load({
 			return [h('dt', { key: 'k' }, label), h('dd', { key: 'v' }, value)];
 		}
 
+		/** Resolve the owning turn from the finalized message id in the action row. */
+		function turnOfMessage(useChat, messageId) {
+			if (typeof useChat !== 'function' || messageId === undefined || messageId === null) return undefined;
+			return useChat((snapshot) => {
+				const nodes = snapshot?.legacy?.nodes;
+				if (!Array.isArray(nodes)) return undefined;
+				const node = nodes.find((candidate) => candidate?.kind === 'assistant' && candidate.messageId === messageId);
+				return node?.turn;
+			});
+		}
+
 		/** One turn's performance: compact trigger + click-to-open detail dialog. */
-		function TurnPerfPill({ turn, useProjection, t }) {
+		function TurnPerfPill({ turn, messageId, useChat, useProjection, t }) {
 			if (typeof useProjection !== 'function') return null;
-			const turnId = turnIdOf(turn);
+			const turnId = turnIdOf(turn) ?? turnOfMessage(useChat, messageId);
 			if (turnId === undefined) return null;
 			const tr = typeof t === 'function' ? t : (key) => key;
 
@@ -259,10 +271,10 @@ window.__ModuleLoader__.load({
 				document.head.appendChild(tag);
 				return () => tag.remove();
 			}, 'dsh-turn-perf: dialog styles');
-			ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
-				name: 'conversation.chat.turnTail',
+			ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+				name: 'conversation.chat.assistant-actions',
 				id: 'dsh-turn-perf',
-				order: 6,
+				order: 40,
 				locale: NS,
 			}, TurnPerfPill));
 		}
