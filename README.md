@@ -1,5 +1,8 @@
 # dsh-turn-perf
 
+<img width="1137" height="481" alt="image" src="https://github.com/user-attachments/assets/38394db3-9d83-4493-bf15-e826abf2ced9" />
+
+
 Per-turn performance pill for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web GUI.
 
 DSH's built-in stats bar reports **whole-session** TTFT and decode speed. This plugin adds the same numbers **per conversation turn**, right under each completed turn in the transcript:
