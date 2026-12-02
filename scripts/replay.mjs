@@ -1,0 +1,31 @@
+/**
+ * Replay one decompressed DSH session log through the per-turn fold.
+ *
+ * Usage: zstd -dc session.v4.jsonl.zstd > /tmp/session.jsonl
+ *        node scripts/replay.mjs /tmp/session.jsonl
+ */
+import { readFileSync } from 'node:fs';
+import { apply, initState, turnPerfProjectionDefinition } from '../lib/fold.js';
+
+const path = process.argv[2];
+if (!path) {
+	console.error('usage: node scripts/replay.mjs <session.jsonl>');
+	process.exit(1);
+}
+
+const events = readFileSync(path, 'utf8').split('\n').flatMap((line) => {
+	if (line.trim() === '') return [];
+	try {
+		const event = JSON.parse(line);
+		return typeof event.type === 'string' && typeof event.time === 'number' ? [event] : [];
+	} catch {
+		return [];
+	}
+});
+
+const state = events.reduce(apply, initState());
+const view = turnPerfProjectionDefinition.wire.view(state);
+console.log(`events: ${events.length}, turns: ${view.turns.length}`);
+for (const row of view.turns) {
+	console.log(`turn ${row.turn}: ttft=${row.ttftMs}ms/${row.ttftSteps} decode=${row.decodeMs}ms/${row.decodeTokens}tok tps=${row.tps === null ? '-' : row.tps.toFixed(1)} steps=${row.steps}`);
+}

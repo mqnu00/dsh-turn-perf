@@ -1,0 +1,67 @@
+{
+  "name": "dsh-turn-perf",
+  "version": "0.1.0",
+  "description": "Per-turn TPS / TTFT / decode stats for the DeepSeek Harness Web GUI",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "tps",
+    "ttft",
+    "token",
+    "performance",
+    "web-ui"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./lib/fold.js": "./lib/fold.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/",
+    "cordis.patch.yml",
+    "locale/",
+    "scripts/",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4 <5",
+    "@deepseek-ai/dsh-session": ">=0.2.0-0 <0.3.0",
+    "@deepseek-ai/dsh-session-projection": ">=0.2.0-0 <0.3.0"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check lib/fold.js && node --check client.js && node --check scripts/replay.mjs && node scripts/check-manifest.mjs",
+    "test": "node --test test/*.test.mjs",
+    "replay": "node scripts/replay.mjs",
+    "verify": "npm run check && npm test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

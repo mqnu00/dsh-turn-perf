@@ -1,0 +1,5 @@
+# Host half: one Cordis entry that installs the `turnPerf` session projection.
+# The Client half is discovered from this package's `dsh.client` manifest.
+- insert:
+    - id: dsh-turn-perf
+      name: 'dsh-turn-perf'
