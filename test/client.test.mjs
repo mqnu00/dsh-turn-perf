@@ -60,13 +60,16 @@ test('client module registers locale and one turn-tail entry', () => {
 		{ turn: 1, steps: 1, llmMs: 800, toolMs: 0, ttftMs: 200, ttftSteps: 1,
 			decodeMs: 600, decodeTokens: 75, decodeSteps: 1, tps: 125 },
 	] });
-	const element = entry.component({ turn: 1, useProjection, t });
+	// The real slot owner supplies a TurnLocation object, not a bare number.
+	const turnLocation = { turn: 1, status: 'closed', steps: [], start: undefined, end: undefined, data: {} };
+	const element = entry.component({ turn: turnLocation, useProjection, t });
 	assert.equal(element[0], 'span');
 	assert.equal(element[1]['data-turn-perf'], 1);
 	const text = JSON.stringify(element);
 	assert.match(text, /TTFT 200ms/);
 	assert.match(text, /125 tok\/s/);
 	assert.match(text, /75 tok/);
+	assert.equal(entry.component({ turn: 1, useProjection, t })[1]['data-turn-perf'], 1);
 });
 
 test('client renders nothing without a projection row', () => {
@@ -75,7 +78,9 @@ test('client renders nothing without a projection row', () => {
 	api.apply(ctx);
 	const component = registered['conversation.chat.turnTail']['dsh-turn-perf'].component;
 	const t = (key) => key;
-	assert.equal(component({ turn: 4, useProjection: () => ({ turns: [] }), t }), null);
-	assert.equal(component({ turn: 4, useProjection: undefined, t }), null);
-	assert.equal(component({ turn: 4, useProjection: () => undefined, t }), null);
+	const location = { turn: 4 };
+	assert.equal(component({ turn: location, useProjection: () => ({ turns: [] }), t }), null);
+	assert.equal(component({ turn: location, useProjection: undefined, t }), null);
+	assert.equal(component({ turn: location, useProjection: () => undefined, t }), null);
+	assert.equal(component({ turn: undefined, useProjection: () => ({ turns: [] }), t }), null);
 });
