@@ -109,6 +109,11 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	assert.match(text, /125 tok\/s/);
 	assert.match(text, /1,234 tok/);
 	assert.match(text, /Tool time/);
+	assert.match(text, /Output speed/);
+	assert.match(text, /Output tokens/);
+	assert.match(text, /TTFT samples/);
+	assert.doesNotMatch(text, /\{count\}/);
+	assert.doesNotMatch(text, /\{tps\}/);
 });
 
 test('client renders nothing without a projection row', () => {
