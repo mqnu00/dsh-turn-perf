@@ -4,6 +4,17 @@ import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 
+/** Minimal DOM surface so the portaled dialog and injected CSS can be exercised. */
+globalThis.document = {
+	body: {},
+	head: { appendChild: () => {} },
+	documentElement: {},
+	querySelector: () => null,
+	createElement: () => ({ dataset: {}, textContent: '', remove: () => {} }),
+	addEventListener: () => {},
+	removeEventListener: () => {},
+};
+
 /** Load the hand-written browser module with a fake module loader. */
 function loadClient() {
 	let loaded;
@@ -32,22 +43,36 @@ function fakeContext() {
 	return { ctx, registered, dictionaries, effects };
 }
 
-const fakeReact = (name) => {
-	if (name === 'react') return { createElement: (...args) => args };
-	throw new Error(`unexpected require: ${name}`);
-};
+/**
+ * Fake React: hooks are inert (no DOM in these tests), `useState` consumes a
+ * queue so the dialog can be rendered in its open state.
+ */
+function fakeRequire(states = [false, null]) {
+	const queue = [...states];
+	return (name) => {
+		if (name === 'react') return {
+			createElement: (...args) => args,
+			useState: (initial) => [queue.shift() ?? (typeof initial === 'function' ? initial() : initial), () => {}],
+			useRef: (value) => ({ current: value }),
+			useLayoutEffect: () => {},
+			useEffect: () => {},
+		};
+		if (name === 'react-dom') return { createPortal: (children) => children };
+		throw new Error(`unexpected require: ${name}`);
+	};
+}
 
-test('client module registers locale and one turn-tail entry', () => {
+test('client module registers locale, scoped styles and one turn-tail entry', () => {
 	const module = loadClient();
 	assert.equal(module.id, 'dsh-turn-perf');
-	const api = module.factory(fakeReact);
+	const api = module.factory(fakeRequire());
 	assert.deepEqual(api.inject, ['slots', 'locale']);
 
 	const { ctx, registered, dictionaries, effects } = fakeContext();
 	api.apply(ctx);
-	assert.ok(dictionaries.turnPerf?.zh?.label);
-	assert.ok(dictionaries.turnPerf?.en?.label);
-	assert.equal(effects.length, 1);
+	assert.ok(dictionaries.turnPerf?.zh?.ttft);
+	assert.ok(dictionaries.turnPerf?.en?.speed);
+	assert.equal(effects.length, 2);
 	const entry = registered['conversation.chat.turnTail']['dsh-turn-perf'];
 	assert.ok(entry, 'turn-tail entry must be registered');
 	assert.equal(entry.definition.locale, 'turnPerf');
@@ -57,23 +82,37 @@ test('client module registers locale and one turn-tail entry', () => {
 		.replace('{tps}', params.tps ?? '')
 		.replace('{count}', params.count ?? '');
 	const useProjection = () => ({ turns: [
-		{ turn: 1, steps: 1, llmMs: 800, toolMs: 0, ttftMs: 200, ttftSteps: 1,
-			decodeMs: 600, decodeTokens: 75, decodeSteps: 1, tps: 125 },
+		{ turn: 1, steps: 3, llmMs: 800, toolMs: 120, ttftMs: 200, ttftSteps: 2,
+			decodeMs: 600, decodeTokens: 1234, decodeSteps: 3, tps: 125 },
 	] });
 	// The real slot owner supplies a TurnLocation object, not a bare number.
 	const turnLocation = { turn: 1, status: 'closed', steps: [], start: undefined, end: undefined, data: {} };
 	const element = entry.component({ turn: turnLocation, useProjection, t });
 	assert.equal(element[0], 'span');
 	assert.equal(element[1]['data-turn-perf'], 1);
-	const text = JSON.stringify(element);
-	assert.match(text, /TTFT 200ms/);
+
+	const trigger = element[2];
+	assert.equal(trigger[0], 'button');
+	assert.equal(trigger[1]['aria-haspopup'], 'dialog');
+	assert.match(JSON.stringify(trigger), /Turn 125 tok\/s/);
+
+	// Open state: the dialog must contain TTFT and token output speed rows.
+	const openModule = loadClient();
+	const openApi = openModule.factory(fakeRequire([true, null]));
+	const openCtx = fakeContext();
+	openApi.apply(openCtx.ctx);
+	const openEntry = openCtx.registered['conversation.chat.turnTail']['dsh-turn-perf'];
+	const openElement = openEntry.component({ turn: turnLocation, useProjection, t });
+	const text = JSON.stringify(openElement);
+	assert.match(text, /Avg time to first token/);
+	assert.match(text, /100ms/);
 	assert.match(text, /125 tok\/s/);
-	assert.match(text, /75 tok/);
-	assert.equal(entry.component({ turn: 1, useProjection, t })[1]['data-turn-perf'], 1);
+	assert.match(text, /1,234 tok/);
+	assert.match(text, /Tool time/);
 });
 
 test('client renders nothing without a projection row', () => {
-	const api = loadClient().factory(fakeReact);
+	const api = loadClient().factory(fakeRequire());
 	const { ctx, registered } = fakeContext();
 	api.apply(ctx);
 	const component = registered['conversation.chat.turnTail']['dsh-turn-perf'].component;

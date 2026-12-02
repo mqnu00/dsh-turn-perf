@@ -3,43 +3,57 @@
  *
  * Hand-written browser module (no build step): registers one entry into the
  * `conversation.chat.turnTail` list slot, i.e. the footer of each completed
- * Turn. Values come from the `turnPerf` session projection via the standard
- * `useProjection` seat; no Harness Client package is imported, and all colors
- * and fonts come from theme tokens.
+ * Turn. Clicking the pill opens a trigger-anchored dialog with the same visual
+ * language and placement behavior as the built-in stats/detail dialog:
+ * a compact trigger button, a portaled panel above it, a title + rule, and a
+ * two-column dl of label/value rows. Values come from the `turnPerf` session
+ * projection via the standard `useProjection` seat.
+ *
+ * No Harness Client package is imported; every color, radius, and font comes
+ * from a theme token (with a neutral fallback).
  */
 window.__ModuleLoader__.load({
 	id: 'dsh-turn-perf',
 	factory(require) {
 		const React = require('react');
-		const h = React.createElement;
+		const ReactDOM = require('react-dom');
+		const { createElement: h, useState, useRef, useLayoutEffect, useEffect } = React;
 		const NS = 'turnPerf';
 
 		const zh = {
 			label: '本轮性能',
-			ttft: '首字 {value}',
+			trigger: '本轮 {tps} tok/s',
+			triggerTtft: '本轮首字 {value}',
+			ttft: '首字时间（平均）',
 			speed: '{tps} tok/s',
 			tokens: '{count} tok',
 			steps: '{count} 步',
+			samples: '{count} 个样本',
+			modelTime: '模型时间',
+			toolTime: '工具时间',
 		};
 		const en = {
 			label: 'Turn performance',
-			ttft: 'TTFT {value}',
+			trigger: 'Turn {tps} tok/s',
+			triggerTtft: 'Turn TTFT {value}',
+			ttft: 'Avg time to first token',
 			speed: '{tps} tok/s',
 			tokens: '{count} tok',
 			steps: '{count} steps',
+			samples: '{count} samples',
+			modelTime: 'Model time',
+			toolTime: 'Tool time',
 		};
 
-		/** Compact duration for a pill; full precision goes into the tooltip. */
+		/** Compact duration for the trigger; the dialog shows the same precision. */
 		function formatDuration(ms) {
 			if (!Number.isFinite(ms) || ms <= 0) return '0ms';
 			return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
 		}
 
-		/** Compact token count, matching the core stats bar's style. */
-		function formatCount(value) {
-			if (!Number.isFinite(value)) return '0';
-			if (value < 1000) return String(Math.round(value));
-			return `${(value / 1000).toFixed(1)}k`;
+		/** Exact-ish integer grouping for token counts in the dialog. */
+		function formatExact(value) {
+			return Math.round(Number.isFinite(value) ? value : 0).toLocaleString('en-US');
 		}
 
 		/** Compact throughput; one decimal is enough below 100 tok/s. */
@@ -48,40 +62,106 @@ window.__ModuleLoader__.load({
 			return value >= 100 ? String(Math.round(value)) : value.toFixed(1);
 		}
 
-		const pillStyle = {
-			display: 'inline-flex',
-			alignItems: 'center',
-			gap: '6px',
-			maxWidth: '100%',
-			padding: '1px 8px',
-			border: 'none',
-			borderRadius: '999px',
-			background: 'transparent',
-			color: 'var(--dsw-alias-label-tertiary, inherit)',
-			font: 'var(--dsw-font-xxs-12, 12px)',
-			fontVariantNumeric: 'tabular-nums',
-			lineHeight: '20px',
-			whiteSpace: 'nowrap',
-		};
-		const labelStyle = { opacity: '.65' };
-
-		/**
-		 * The turnTail slot owner supplies a `TurnLocation` object, whose `.turn`
-		 * is the numeric turn id. Accept a bare number too so the pill keeps
-		 * working if core ever flattens that prop.
-		 */
+		/** The turnTail slot owner supplies a TurnLocation object (`.turn` is the id). */
 		function turnIdOf(turn) {
 			if (typeof turn === 'number') return turn;
 			if (turn !== null && typeof turn === 'object' && typeof turn.turn === 'number') return turn.turn;
 			return undefined;
 		}
 
-		/** One turn's performance entry. `turn` is supplied by the slot owner. */
+		const PANEL_MARGIN = 12;
+		const PANEL_GAP = 8;
+		/** Hidden but laid out while measuring, like the built-in stat dialog. */
+		const MEASURE_STYLE = { visibility: 'hidden', left: 0, top: 0 };
+
+		/** Top clearance for fixed overlays (matches the host's frame clearance). */
+		function overlayTopMargin(min) {
+			const root = document.documentElement;
+			const clearance = Number.parseFloat(getComputedStyle(root).getPropertyValue('--dsh-frame-top-clearance'));
+			if (Number.isNaN(clearance)) return min;
+			return Math.max(min, (root.hasAttribute('data-fullscreen') ? 0 : clearance) + 20);
+		}
+
+		/** Fixed coordinates for a panel above its trigger, viewport-clamped. */
+		function useAnchoredPosition(open, anchorRef, panelRef) {
+			const [position, setPosition] = useState(null);
+			useLayoutEffect(() => {
+				if (!open) {
+					setPosition(null);
+					return undefined;
+				}
+				const place = () => {
+					const rect = anchorRef.current?.getBoundingClientRect();
+					if (rect === undefined) return;
+					const panel = panelRef.current;
+					const width = panel?.offsetWidth ?? 0;
+					const height = panel?.offsetHeight ?? 0;
+					let left = rect.left;
+					let top = rect.top - PANEL_GAP - height;
+					if (width > 0) left = Math.min(Math.max(left, PANEL_MARGIN), window.innerWidth - width - PANEL_MARGIN);
+					if (height > 0) top = Math.min(Math.max(top, overlayTopMargin(PANEL_MARGIN)), window.innerHeight - height - PANEL_MARGIN);
+					setPosition({ left, top });
+				};
+				place();
+				window.addEventListener('scroll', place, true);
+				window.addEventListener('resize', place);
+				const panel = panelRef.current;
+				let observer = null;
+				if (typeof ResizeObserver !== 'undefined' && panel !== null) {
+					observer = new ResizeObserver(place);
+					observer.observe(panel);
+				}
+				return () => {
+					observer?.disconnect();
+					window.removeEventListener('scroll', place, true);
+					window.removeEventListener('resize', place);
+				};
+			}, [open, anchorRef, panelRef]);
+			return position;
+		}
+
+		/** Close the dialog on outside pointerdown or Escape. */
+		function useDismiss(rootRef, panelRef, open, setOpen) {
+			useEffect(() => {
+				if (!open) return undefined;
+				const closeOutside = (event) => {
+					if (event.target instanceof Node
+						&& rootRef.current?.contains(event.target) !== true
+						&& panelRef.current?.contains(event.target) !== true) setOpen(false);
+				};
+				const onKeyDown = (event) => {
+					if (event.key === 'Escape') setOpen(false);
+				};
+				document.addEventListener('pointerdown', closeOutside);
+				document.addEventListener('keydown', onKeyDown);
+				return () => {
+					document.removeEventListener('pointerdown', closeOutside);
+					document.removeEventListener('keydown', onKeyDown);
+				};
+			}, [rootRef, panelRef, open, setOpen]);
+		}
+
+		/** Small speed glyph, drawn inline so no icon package is needed. */
+		function SpeedIcon() {
+			return h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true },
+				h('path', {
+					fill: 'currentColor',
+					d: 'M9.3 1 3 9h4l-.6 6L13 6.6H8.8L9.3 1Z',
+				}));
+		}
+
+		/** One label/value row in the dialog's two-column grid. */
+		function Row({ label, value }) {
+			return [h('dt', { key: 'k' }, label), h('dd', { key: 'v' }, value)];
+		}
+
+		/** One turn's performance: compact trigger + click-to-open detail dialog. */
 		function TurnPerfPill({ turn, useProjection, t }) {
 			if (typeof useProjection !== 'function') return null;
 			const turnId = turnIdOf(turn);
 			if (turnId === undefined) return null;
 			const tr = typeof t === 'function' ? t : (key) => key;
+
 			const projection = useProjection('turnPerf');
 			const rows = projection?.turns;
 			if (!Array.isArray(rows)) return null;
@@ -92,30 +172,85 @@ window.__ModuleLoader__.load({
 			const tps = typeof row.tps === 'number' && row.tps > 0 ? row.tps : null;
 			if (avgTtft === null && tps === null) return null;
 
-			const tooltip = [
-				tr('label'),
-				tr('steps', { count: row.steps }),
-				tr('ttft', { value: formatDuration(avgTtft ?? 0) }),
-				tr('tokens', { count: formatCount(row.decodeTokens) }),
-				`model ${formatDuration(row.llmMs)}`,
-				`tool ${formatDuration(row.toolMs)}`,
-			].join(' · ');
+			const [open, setOpen] = useState(false);
+			const rootRef = useRef(null);
+			const panelRef = useRef(null);
+			const pos = useAnchoredPosition(open, rootRef, panelRef);
+			useDismiss(rootRef, panelRef, open, setOpen);
 
-			return h('span', {
-				'data-turn-perf': turnId,
-				title: tooltip,
-				style: pillStyle,
+			const triggerText = tps !== null
+				? tr('trigger', { tps: formatTps(tps) })
+				: tr('triggerTtft', { value: formatDuration(avgTtft) });
+			const exactSpeed = tr('speed', { tps: tps === null ? '0' : formatTps(tps) });
+
+			const panel = open && h('div', {
+				ref: panelRef,
+				className: 'dtp_panel',
+				role: 'dialog',
+				'aria-label': tr('label'),
+				style: pos ?? MEASURE_STYLE,
 			},
-			h('span', { style: labelStyle }, tr('label')),
-			avgTtft !== null && h('span', null, tr('ttft', { value: formatDuration(avgTtft) })),
-			tps !== null && h('span', null, tr('speed', { tps: formatTps(tps) })),
-			row.decodeTokens > 0 && h('span', null, tr('tokens', { count: formatCount(row.decodeTokens) })));
+			h('div', { className: 'dtp_title' },
+				h('span', { className: 'dtp_titleLabel' }, h(SpeedIcon), tr('label')),
+				h('span', { className: 'dtp_titleValue' }, exactSpeed)),
+			h('div', { className: 'dtp_titleRule', 'aria-hidden': true }),
+			h('dl', { className: 'dtp_details', 'data-turn-perf-details': turnId },
+				h(Row, { label: tr('ttft'), value: formatDuration(avgTtft ?? 0) }),
+				h(Row, { label: tr('samples'), value: tr('steps', { count: row.ttftSteps }) }),
+				h(Row, { label: tr('speed'), value: exactSpeed }),
+				h(Row, { label: tr('tokens'), value: tr('tokens', { count: formatExact(row.decodeTokens) }) }),
+				h(Row, { label: tr('steps'), value: tr('steps', { count: row.steps }) }),
+				h(Row, { label: tr('modelTime'), value: formatDuration(row.llmMs) }),
+				h(Row, { label: tr('toolTime'), value: formatDuration(row.toolMs) })));
+
+			return h('span', { className: 'dtp_root', ref: rootRef, 'data-turn-perf': turnId },
+				h('button', {
+					type: 'button',
+					className: 'dtp_trigger',
+					'aria-haspopup': 'dialog',
+					'aria-expanded': open,
+					title: tr('label'),
+					onClick: () => setOpen(!open),
+				}, h(SpeedIcon), h('span', { className: 'dtp_label' }, triggerText)),
+				open && typeof document !== 'undefined' && document.body
+					? ReactDOM.createPortal(panel, document.body)
+					: null);
 		}
 
 		const inject = ['slots', 'locale'];
 
+		/** Scoped styles copied from the built-in stat dialog, theme tokens only. */
+		const CSS = [
+			'.dtp_root{min-width:0;display:inline-flex}',
+			'.dtp_trigger{min-width:0;height:calc(28px + var(--dsh-content-font-delta,0px));border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-tertiary);font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);font-variant-numeric:tabular-nums;line-height:calc(24px + var(--dsh-content-font-delta,0px));white-space:nowrap;cursor:pointer;background:0 0;border:none;align-items:center;gap:4px;padding:6px 8px;display:inline-flex}',
+			'.dtp_trigger svg{width:calc(15px + var(--dsh-content-font-delta,0px));height:calc(15px + var(--dsh-content-font-delta,0px));flex:none}',
+			'.dtp_trigger:hover,.dtp_trigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-tertiary)}',
+			'.dtp_label{text-overflow:ellipsis;min-width:0;overflow:hidden}',
+			'@media (width<=480px){.dtp_trigger{width:calc(28px + var(--dsh-content-font-delta,0px));justify-content:center;padding:6px}.dtp_trigger .dtp_label{display:none}}',
+			'.dtp_panel{z-index:1100;box-sizing:border-box;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu);width:max-content;min-width:min(300px,100vw - 24px);max-width:min(440px,100vw - 24px);backdrop-filter:var(--dsw-menu-backdrop-filter);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-secondary);cursor:default;border:0;padding:16px;font-size:12px;line-height:18px;position:fixed}',
+			'.dtp_title{color:var(--dsw-alias-label-primary);justify-content:space-between;gap:16px;margin-bottom:8px;font-weight:500;display:flex}',
+			'.dtp_titleRule{border-top:.5px solid var(--dsw-alias-border-l2);margin-bottom:10px}',
+			'.dtp_titleValue{font-variant-numeric:tabular-nums}',
+			'.dtp_titleLabel{align-items:center;gap:6px;min-width:0;display:inline-flex}',
+			'.dtp_titleLabel svg{flex:none;width:14px;height:14px}',
+			'.dtp_details{color:var(--dsw-alias-label-tertiary);grid-template-columns:minmax(76px,auto) minmax(0,1fr);gap:6px 16px;margin:0;display:grid}',
+			'.dtp_details dt,.dtp_details dd{min-width:0;margin:0}',
+			'.dtp_details dd{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right}',
+		].join('\n');
+
 		function apply(ctx) {
 			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-turn-perf: dictionaries');
+			ctx.effect(() => {
+				if (typeof document === 'undefined') return () => {};
+				const id = 'dsh-turn-perf/dialog.css';
+				if (document.querySelector(`style[data-plugin-css="${id}"]`) !== null) return () => {};
+				const tag = document.createElement('style');
+				tag.dataset.plugin = 'dsh-turn-perf';
+				tag.dataset.pluginCss = id;
+				tag.textContent = CSS;
+				document.head.appendChild(tag);
+				return () => tag.remove();
+			}, 'dsh-turn-perf: dialog styles');
 			ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
 				name: 'conversation.chat.turnTail',
 				id: 'dsh-turn-perf',
