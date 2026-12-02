@@ -1,20 +1,25 @@
 # dsh-turn-perf
 
-<img width="1137" height="481" alt="image" src="https://github.com/user-attachments/assets/38394db3-9d83-4493-bf15-e826abf2ced9" />
-
+[简体中文](README.zh.md) | English
 
 Per-turn performance pill for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web GUI.
 
-DSH's built-in stats bar reports **whole-session** TTFT and decode speed. This plugin adds the same numbers **per conversation turn**, right under each completed turn in the transcript:
+DSH's built-in stats bar reports **whole-session** TTFT and decode speed. This plugin adds the same numbers **per conversation turn**, in the message action row beside the built-in token-usage pill and the clock:
 
 - a compact trigger button showing that turn's tok/s (or TTFT when no tokens were reported)
 - click it to open the same styled, trigger-anchored detail dialog used by the built-in stats UI, with TTFT, token output speed, output tokens, step/sample counts, model time and tool time
 
 It is a dependency-free, dual-face Cordis bundle: no build step, no runtime package imports.
 
+## Preview
+
+The speed pill sits between "usage" and the clock; clicking it opens the per-turn detail panel:
+
+![Per-turn speed pill and its detail dialog in the DSH Web GUI](https://github.com/user-attachments/assets/38394db3-9d83-4493-bf15-e826abf2ced9)
+
 ## Install
 
-From GitHub (after publishing):
+From GitHub:
 
 ```bash
 dsh plugin --profile web add git+https://github.com/mqnu00/dsh-turn-perf.git

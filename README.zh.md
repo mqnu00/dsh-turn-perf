@@ -1,17 +1,25 @@
 # dsh-turn-perf
 
+[English](README.md) | 简体中文
+
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web GUI 增加「逐轮性能」小标签。
 
-DSH 内置统计条显示的是**整个会话**的平均 TTFT 与生成速度。本插件把同样的数字按**每一轮对话**显示在各轮回复尾部：
+DSH 内置统计条显示的是**整个会话**的平均 TTFT 与生成速度。本插件把同样的数字按**每一轮对话**显示在消息操作栏里，也就是内置「用量」和时钟所在的那一行：
 
 - 折叠态是紧凑按钮，显示该轮 tok/s（没有 token 上报时显示首字延时）
 - 点击后按内置统计详情弹窗同款样式与定位展开：首字时间、token 输出速度、输出 token、步数/样本数、模型时间与工具时间
 
 这是一个零依赖、双端（Host + Client）的 Cordis bundle：无需构建，运行时不引入任何包。
 
+## 效果预览
+
+速度小标签位于「用量」和时钟之间，点击即可展开该轮的详细数据：
+
+![DSH Web GUI 中的逐轮速度标签与详情弹窗](https://github.com/user-attachments/assets/38394db3-9d83-4493-bf15-e826abf2ced9)
+
 ## 安装
 
-发布到 GitHub 后：
+从 GitHub 安装：
 
 ```bash
 dsh plugin --profile web add git+https://github.com/mqnu00/dsh-turn-perf.git
