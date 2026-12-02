@@ -10,7 +10,7 @@ globalThis.document = {
 	head: { appendChild: () => {} },
 	documentElement: {},
 	querySelector: () => null,
-	createElement: () => ({ dataset: {}, textContent: '', remove: () => {} }),
+	createElement: () => ({ dataset: {}, style: {}, textContent: '', remove: () => {} }),
 	addEventListener: () => {},
 	removeEventListener: () => {},
 };
@@ -52,6 +52,7 @@ function fakeRequire(states = [false, null]) {
 	return (name) => {
 		if (name === 'react') return {
 			createElement: (...args) => args,
+			Fragment: 'fragment',
 			useState: (initial) => [queue.shift() ?? (typeof initial === 'function' ? initial() : initial), () => {}],
 			useRef: (value) => ({ current: value }),
 			useLayoutEffect: () => {},
@@ -90,10 +91,12 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 		legacy: { nodes: [{ kind: 'assistant', messageId: 'm1', turn: 1 }] },
 	});
 	const element = entry.component({ messageId: 'm1', useChat, useProjection, t });
-	assert.equal(element[0], 'span');
-	assert.equal(element[1]['data-turn-perf'], 1);
+	assert.equal(element[0], 'fragment');
+	const pill = element[3];
+	assert.equal(pill[0], 'span');
+	assert.equal(pill[1]['data-turn-perf'], 1);
 
-	const trigger = element[2];
+	const trigger = pill[2];
 	assert.equal(trigger[0], 'button');
 	assert.equal(trigger[1]['aria-haspopup'], 'dialog');
 	assert.match(JSON.stringify(trigger), /Turn 125 tok\/s/);
@@ -116,6 +119,32 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	assert.match(text, /TTFT samples/);
 	assert.doesNotMatch(text, /\{count\}/);
 	assert.doesNotMatch(text, /\{tps\}/);
+});
+
+test('portal container is inserted between the usage pill and the clock', () => {
+	const api = loadClient().factory(fakeRequire());
+	const inserted = [];
+	const clock = { id: 'clock' };
+	const endInfo = {
+		lastElementChild: clock,
+		insertBefore: (node, ref) => inserted.push([node, ref]),
+		appendChild: (node) => inserted.push([node, null]),
+	};
+	const actions = {
+		lastElementChild: endInfo,
+		querySelector: (selector) => (selector === '[data-clock="end"]' ? actions : null),
+	};
+	const tail = { querySelector: (selector) => (selector === '[data-clock="end"]' ? actions : null) };
+	const placeholder = { closest: (selector) => (selector === '[data-turn-tail]' ? tail : null) };
+
+	const container = api._mountTargetFrom(placeholder);
+	assert.ok(container);
+	assert.equal(container.className, 'dtp_slot');
+	assert.equal(container.style.display, 'inline-flex');
+	assert.equal(inserted.length, 1);
+	assert.equal(inserted[0][0], container);
+	assert.equal(inserted[0][1], clock);
+	assert.equal(api._mountTargetFrom(null), null);
 });
 
 test('client renders nothing without a projection row', () => {

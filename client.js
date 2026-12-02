@@ -175,6 +175,27 @@ window.__ModuleLoader__.load({
 			});
 		}
 
+		/**
+		 * Insert a portal container into the built-in usage+clock flex child,
+		 * immediately before the clock. Exported on the module for testing.
+		 * @param {Element} placeholder - the hidden slot placeholder.
+		 * @returns {Element | null} the container, or null when the host row is absent.
+		 */
+		function mountTargetFrom(placeholder) {
+			if (placeholder === null || typeof document === 'undefined') return null;
+			const tail = placeholder.closest('[data-turn-tail]');
+			const actions = tail?.querySelector('[data-clock="end"]');
+			const endInfo = actions?.lastElementChild;
+			if (endInfo === null || endInfo === undefined) return null;
+			const clock = endInfo.lastElementChild ?? null;
+			const container = document.createElement('span');
+			container.className = 'dtp_slot';
+			container.style.display = 'inline-flex';
+			if (clock === null) endInfo.appendChild(container);
+			else endInfo.insertBefore(container, clock);
+			return container;
+		}
+
 		/** One turn's performance: compact trigger + click-to-open detail dialog. */
 		function TurnPerfPill({ turn, messageId, useChat, useProjection, t }) {
 			if (typeof useProjection !== 'function') return null;
@@ -195,8 +216,24 @@ window.__ModuleLoader__.load({
 			const [open, setOpen] = useState(false);
 			const rootRef = useRef(null);
 			const panelRef = useRef(null);
+			const placeholderRef = useRef(null);
+			const [portalTarget, setPortalTarget] = useState(null);
 			const pos = useAnchoredPosition(open, rootRef, panelRef);
 			useDismiss(rootRef, panelRef, open, setOpen);
+
+			/**
+			 * The built-in token-usage pill and the clock share one flex child,
+			 * so the slot alone cannot place us between them. Anchor a portal
+			 * container there using the host's stable data attributes, leaving
+			 * a hidden placeholder in the slot for discovery.
+			 */
+			useLayoutEffect(() => {
+				const container = mountTargetFrom(placeholderRef.current);
+				if (container !== null) setPortalTarget(container);
+				// The container dies with its parent; removing it here would race
+				// React's portal-child removal on unmount.
+				return undefined;
+			}, []);
 
 			const triggerText = tps !== null
 				? tr('trigger', { tps: formatTps(tps) })
@@ -223,7 +260,7 @@ window.__ModuleLoader__.load({
 				h(Row, { label: tr('modelTime'), value: formatDuration(row.llmMs) }),
 				h(Row, { label: tr('toolTime'), value: formatDuration(row.toolMs) })));
 
-			return h('span', { className: 'dtp_root', ref: rootRef, 'data-turn-perf': turnId },
+			const pill = h('span', { className: 'dtp_root', ref: rootRef, 'data-turn-perf': turnId },
 				h('button', {
 					type: 'button',
 					className: 'dtp_trigger',
@@ -235,6 +272,16 @@ window.__ModuleLoader__.load({
 				open && typeof document !== 'undefined' && document.body
 					? ReactDOM.createPortal(panel, document.body)
 					: null);
+
+			return h(React.Fragment, null,
+				h('span', {
+					ref: placeholderRef,
+					style: { display: 'none' },
+					'data-dtp-anchor': turnId,
+				}),
+				portalTarget !== null && typeof document !== 'undefined'
+					? ReactDOM.createPortal(pill, portalTarget)
+					: pill);
 		}
 
 		const inject = ['slots', 'locale'];
@@ -279,6 +326,6 @@ window.__ModuleLoader__.load({
 			}, TurnPerfPill));
 		}
 
-		return { inject, apply };
+		return { inject, apply, _mountTargetFrom: mountTargetFrom };
 	},
 });
