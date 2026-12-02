@@ -4,10 +4,8 @@ Per-turn performance pill for the [DeepSeek Harness](https://github.com/deepseek
 
 DSH's built-in stats bar reports **whole-session** TTFT and decode speed. This plugin adds the same numbers **per conversation turn**, right under each completed turn in the transcript:
 
-- average time to first token (TTFT) for that turn
-- decode speed in tok/s
-- provider-reported output tokens used for that speed
-- tooltip with step count, model wall time, and tool wall time
+- a compact trigger button showing that turn's tok/s (or TTFT when no tokens were reported)
+- click it to open the same styled, trigger-anchored detail dialog used by the built-in stats UI, with TTFT, token output speed, output tokens, step/sample counts, model time and tool time
 
 It is a dependency-free, dual-face Cordis bundle: no build step, no runtime package imports.
 
