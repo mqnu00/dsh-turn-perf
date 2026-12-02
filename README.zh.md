@@ -14,7 +14,7 @@ DSH 内置统计条显示的是**整个会话**的平均 TTFT 与生成速度。
 发布到 GitHub 后：
 
 ```bash
-dsh plugin --profile web add git+https://github.com/YOUR_GITHUB_USER/dsh-turn-perf.git
+dsh plugin --profile web add git+https://github.com/mqnu00/dsh-turn-perf.git
 ```
 
 开发时从本地目录安装：

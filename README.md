@@ -14,7 +14,7 @@ It is a dependency-free, dual-face Cordis bundle: no build step, no runtime pack
 From GitHub (after publishing):
 
 ```bash
-dsh plugin --profile web add git+https://github.com/YOUR_GITHUB_USER/dsh-turn-perf.git
+dsh plugin --profile web add git+https://github.com/mqnu00/dsh-turn-perf.git
 ```
 
 From a local checkout while developing:
