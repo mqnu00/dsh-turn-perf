@@ -164,10 +164,13 @@ window.__ModuleLoader__.load({
 			return [h('dt', { key: 'k' }, label), h('dd', { key: 'v' }, value)];
 		}
 
-		/** Resolve the owning turn from the finalized message id in the action row. */
-		function turnOfMessage(useChat, messageId) {
-			if (typeof useChat !== 'function' || messageId === undefined || messageId === null) return undefined;
-			return useChat((snapshot) => {
+		/**
+		 * Resolve the owning turn from the finalized message id. `chatHook` is
+		 * invoked unconditionally so the hook count stays stable across renders.
+		 */
+		function turnOfMessage(chatHook, messageId) {
+			return chatHook((snapshot) => {
+				if (messageId === undefined || messageId === null) return undefined;
 				const nodes = snapshot?.legacy?.nodes;
 				if (!Array.isArray(nodes)) return undefined;
 				const node = nodes.find((candidate) => candidate?.kind === 'assistant' && candidate.messageId === messageId);
@@ -196,44 +199,70 @@ window.__ModuleLoader__.load({
 			return container;
 		}
 
+		/**
+		 * Re-anchor by the host's turn attribute: the slot placeholder is not
+		 * mounted while the projection value is briefly absent, and a reconnect
+		 * can replace the whole action row with fresh DOM nodes.
+		 * @param {number} turnId - owning turn number.
+		 * @returns {Element | null} a fresh container inside the usage/clock child.
+		 */
+		function mountTargetFor(turnId) {
+			if (typeof document === 'undefined' || turnId === undefined) return null;
+			const tail = document.querySelector(`[data-turn-tail="${turnId}"]`);
+			const actions = tail?.querySelector('[data-clock="end"]');
+			const endInfo = actions?.lastElementChild;
+			if (endInfo === null || endInfo === undefined) return null;
+			const clock = endInfo.lastElementChild ?? null;
+			const container = document.createElement('span');
+			container.className = 'dtp_slot';
+			container.style.display = 'inline-flex';
+			if (clock === null) endInfo.appendChild(container);
+			else endInfo.insertBefore(container, clock);
+			return container;
+		}
+
 		/** One turn's performance: compact trigger + click-to-open detail dialog. */
 		function TurnPerfPill({ turn, messageId, useChat, useProjection, t }) {
-			if (typeof useProjection !== 'function') return null;
-			const turnId = turnIdOf(turn) ?? turnOfMessage(useChat, messageId);
-			if (turnId === undefined) return null;
-			const tr = typeof t === 'function' ? t : (key) => key;
-
-			const projection = useProjection('turnPerf');
-			const rows = projection?.turns;
-			if (!Array.isArray(rows)) return null;
-			const row = rows.find((entry) => entry?.turn === turnId);
-			if (row === undefined) return null;
-
-			const avgTtft = row.ttftSteps > 0 ? row.ttftMs / row.ttftSteps : null;
-			const tps = typeof row.tps === 'number' && row.tps > 0 ? row.tps : null;
-			if (avgTtft === null && tps === null) return null;
-
+			// Hooks must run unconditionally: a reconnect briefly drops the
+			// projection value, and skipping hooks on that render used to crash
+			// the component while built-in actions stayed mounted.
 			const [open, setOpen] = useState(false);
 			const rootRef = useRef(null);
 			const panelRef = useRef(null);
 			const placeholderRef = useRef(null);
+			const portalRef = useRef(null);
 			const [portalTarget, setPortalTarget] = useState(null);
 			const pos = useAnchoredPosition(open, rootRef, panelRef);
 			useDismiss(rootRef, panelRef, open, setOpen);
 
-			/**
-			 * The built-in token-usage pill and the clock share one flex child,
-			 * so the slot alone cannot place us between them. Anchor a portal
-			 * container there using the host's stable data attributes, leaving
-			 * a hidden placeholder in the slot for discovery.
-			 */
+			const chatHook = typeof useChat === 'function' ? useChat : () => undefined;
+			const turnId = turnIdOf(turn) ?? turnOfMessage(chatHook, messageId);
+			const tr = typeof t === 'function' ? t : (key) => key;
+
+			const projection = typeof useProjection === 'function' ? useProjection('turnPerf') : undefined;
+			const rows = projection?.turns;
+			const row = Array.isArray(rows) && turnId !== undefined
+				? rows.find((entry) => entry?.turn === turnId)
+				: undefined;
+			const avgTtft = row !== undefined && row.ttftSteps > 0 ? row.ttftMs / row.ttftSteps : null;
+			const tps = row !== undefined && typeof row.tps === 'number' && row.tps > 0 ? row.tps : null;
+			const hasData = row !== undefined && (avgTtft !== null || tps !== null);
+
+			// Re-anchor whenever data returns after a gap or the action row was
+			// replaced by a reconnect. The old container is inert once detached.
 			useLayoutEffect(() => {
-				const container = mountTargetFrom(placeholderRef.current);
-				if (container !== null) setPortalTarget(container);
-				// The container dies with its parent; removing it here would race
-				// React's portal-child removal on unmount.
+				if (!hasData || turnId === undefined || typeof document === 'undefined') return undefined;
+				const current = portalRef.current;
+				if (current !== null && current.isConnected) return undefined;
+				const container = mountTargetFor(turnId) ?? mountTargetFrom(placeholderRef.current);
+				if (container !== null) {
+					portalRef.current = container;
+					setPortalTarget(container);
+				}
 				return undefined;
-			}, []);
+			}, [hasData, turnId]);
+
+			if (!hasData) return null;
 
 			const triggerText = tps !== null
 				? tr('trigger', { tps: formatTps(tps) })
@@ -326,6 +355,6 @@ window.__ModuleLoader__.load({
 			}, TurnPerfPill));
 		}
 
-		return { inject, apply, _mountTargetFrom: mountTargetFrom };
+		return { inject, apply, _mountTargetFrom: mountTargetFrom, _mountTargetFor: mountTargetFor };
 	},
 });

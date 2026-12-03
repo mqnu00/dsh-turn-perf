@@ -147,6 +147,52 @@ test('portal container is inserted between the usage pill and the clock', () => 
 	assert.equal(api._mountTargetFrom(null), null);
 });
 
+test('re-anchor finds a fresh action row after a reconnect', () => {
+	const api = loadClient().factory(fakeRequire());
+	const inserted = [];
+	const clock = { id: 'clock' };
+	const endInfo = {
+		lastElementChild: clock,
+		insertBefore: (node, ref) => inserted.push([node, ref]),
+		appendChild: (node) => inserted.push([node, null]),
+	};
+	const actions = {
+		lastElementChild: endInfo,
+		querySelector: (selector) => (selector === '[data-clock="end"]' ? actions : null),
+	};
+	const tail = { querySelector: (selector) => (selector === '[data-clock="end"]' ? actions : null) };
+	const original = document.querySelector;
+	document.querySelector = (selector) => (selector === '[data-turn-tail="7"]' ? tail : null);
+	try {
+		const container = api._mountTargetFor(7);
+		assert.ok(container);
+		assert.equal(container.className, 'dtp_slot');
+		assert.equal(inserted.length, 1);
+		assert.equal(inserted[0][1], clock);
+	} finally {
+		document.querySelector = original;
+	}
+});
+
+test('component stays mounted across a projection gap', () => {
+	const api = loadClient().factory(fakeRequire());
+	const { ctx, registered } = fakeContext();
+	api.apply(ctx);
+	const component = registered['conversation.chat.assistant-actions']['dsh-turn-perf'].component;
+	const t = (key) => key;
+	const useChat = (selector) => selector({ legacy: { nodes: [{ kind: 'assistant', messageId: 'm5', turn: 5 }] } });
+	const props = { messageId: 'm5', useChat, t };
+	assert.equal(component({ ...props, useProjection: () => undefined }), null);
+	const restored = component({
+		...props,
+		useProjection: () => ({ turns: [
+			{ turn: 5, steps: 1, llmMs: 20, toolMs: 0, ttftMs: 10, ttftSteps: 1,
+				decodeMs: 10, decodeTokens: 10, decodeSteps: 1, tps: 1 },
+		] }),
+	});
+	assert.ok(restored);
+});
+
 test('client renders nothing without a projection row', () => {
 	const api = loadClient().factory(fakeRequire());
 	const { ctx, registered } = fakeContext();
