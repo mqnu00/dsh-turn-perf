@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
 			tokensLabel: '输出 token',
 			stepsLabel: '步数',
 			samplesLabel: '首字样本数',
+			samplesWithRetry: '{count} 步（另 {retried} 步因重试未计入）',
 			speed: '{tps} tok/s',
 			tokens: '{count} tok',
 			steps: '{count} 步',
@@ -58,6 +59,7 @@ window.__ModuleLoader__.load({
 			tokensLabel: 'Output tokens',
 			stepsLabel: 'Steps',
 			samplesLabel: 'TTFT samples',
+			samplesWithRetry: '{count} steps (+{retried} retried excluded)',
 			speed: '{tps} tok/s',
 			tokens: '{count} tok',
 			steps: '{count} steps',
@@ -256,8 +258,25 @@ window.__ModuleLoader__.load({
 			const row = Array.isArray(rows) && turnId !== undefined
 				? rows.find((entry) => entry?.turn === turnId)
 				: undefined;
-			const avgTtft = row !== undefined && row.ttftSteps > 0 ? row.ttftMs / row.ttftSteps : null;
-			const tps = row !== undefined && typeof row.tps === 'number' && row.tps > 0 ? row.tps : null;
+			// The average rows use the same windows as the fastest/slowest rows:
+			// a retry-polluted TTFT or decode window would otherwise put the
+			// average outside its own range. Old Hosts without the sample sums
+			// fall back to the raw turn totals.
+			const hasCleanTtft = row !== undefined
+				&& typeof row.ttftSampleMs === 'number' && row.ttftSamples > 0;
+			const avgTtft = hasCleanTtft
+				? row.ttftSampleMs / row.ttftSamples
+				: row !== undefined && row.ttftSteps > 0 ? row.ttftMs / row.ttftSteps : null;
+			const ttftSampleCount = hasCleanTtft ? row.ttftSamples : (row !== undefined ? row.ttftSteps : 0);
+			const ttftExcluded = row !== undefined ? Math.max(0, row.ttftSteps - ttftSampleCount) : 0;
+			const hasCleanSpeed = row !== undefined
+				&& typeof row.speedSampleMs === 'number'
+				&& typeof row.speedSampleTokens === 'number'
+				&& row.speedSamples > 0
+				&& row.speedSampleMs > 0;
+			const tps = hasCleanSpeed
+				? row.speedSampleTokens / (row.speedSampleMs / 1000)
+				: row !== undefined && typeof row.tps === 'number' && row.tps > 0 ? row.tps : null;
 			const hasData = row !== undefined && (avgTtft !== null || tps !== null);
 
 			// Fastest/slowest arrive only once a turn has two usable step
@@ -319,7 +338,12 @@ window.__ModuleLoader__.load({
 				h(Row, { label: tr('ttft'), value: formatDuration(avgTtft ?? 0) }),
 				showTtftRange && h(Row, { label: tr('fastestTtft'), value: ttftRangeText(fastestTtft) }),
 				showTtftRange && h(Row, { label: tr('slowestTtft'), value: ttftRangeText(slowestTtft) }),
-				h(Row, { label: tr('samplesLabel'), value: tr('steps', { count: row.ttftSteps }) }),
+				h(Row, {
+					label: tr('samplesLabel'),
+					value: ttftExcluded > 0
+						? tr('samplesWithRetry', { count: ttftSampleCount, retried: ttftExcluded })
+						: tr('steps', { count: ttftSampleCount }),
+				}),
 				h(Row, { label: tr('speedLabel'), value: exactSpeed }),
 				showRange && h(Row, { label: tr('fastest'), value: rangeText(fastest) }),
 				showRange && h(Row, { label: tr('slowest'), value: rangeText(slowest) }),

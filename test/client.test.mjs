@@ -82,14 +82,15 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 		.replace('{value}', params.value ?? '')
 		.replace('{tps}', params.tps ?? '')
 		.replace('{count}', params.count ?? '')
-		.replace('{step}', params.step ?? '');
+		.replace('{step}', params.step ?? '')
+		.replace('{retried}', params.retried ?? '');
 	const useProjection = () => ({ turns: [
-		{ turn: 1, steps: 3, llmMs: 800, toolMs: 120, ttftMs: 200, ttftSteps: 2,
-			ttftSamples: 2,
+		{ turn: 1, steps: 3, llmMs: 800, toolMs: 120, ttftMs: 423192, ttftSteps: 3,
+			ttftSamples: 2, ttftSampleMs: 200,
 			fastestTtft: { step: 1, ms: 40 },
 			slowestTtft: { step: 3, ms: 160 },
 			decodeMs: 600, decodeTokens: 1234, decodeSteps: 3, tps: 125,
-			speedSamples: 2,
+			speedSamples: 2, speedSampleMs: 4550, speedSampleTokens: 760,
 			fastest: { step: 1, tokens: 640, decodeMs: 2050, tps: 312.195 },
 			slowest: { step: 3, tokens: 120, decodeMs: 2500, tps: 48 } },
 	] });
@@ -106,7 +107,7 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	const trigger = pill[2];
 	assert.equal(trigger[0], 'button');
 	assert.equal(trigger[1]['aria-haspopup'], 'dialog');
-	assert.match(JSON.stringify(trigger), /Turn 125 tok\/s/);
+	assert.match(JSON.stringify(trigger), /Turn 167 tok\/s/);
 
 	// Open state: the dialog must contain TTFT and token output speed rows.
 	const openModule = loadClient();
@@ -117,12 +118,16 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	const openElement = openEntry.component({ messageId: 'm1', useChat, useProjection, t });
 	const text = JSON.stringify(openElement);
 	assert.match(text, /Avg time to first token/);
+	// 100ms is the clean-sample average; 141.06s would be the raw one.
 	assert.match(text, /100ms/);
+	assert.doesNotMatch(text, /141\.06s/);
+	assert.match(text, /2 steps \(\+1 retried excluded\)/);
 	assert.match(text, /Fastest TTFT/);
 	assert.match(text, /Slowest TTFT/);
 	assert.match(text, /40ms \(step 1\)/);
 	assert.match(text, /160ms \(step 3\)/);
-	assert.match(text, /125 tok\/s/);
+	assert.match(text, /167 tok\/s/);
+	assert.doesNotMatch(text, /125 tok\/s/);
 	assert.match(text, /1,234 tok/);
 	assert.match(text, /Tool time/);
 	assert.match(text, /Output speed/);
@@ -136,6 +141,7 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	assert.doesNotMatch(text, /\{tps\}/);
 	assert.doesNotMatch(text, /\{step\}/);
 	assert.doesNotMatch(text, /\{value\}/);
+	assert.doesNotMatch(text, /\{retried\}/);
 });
 
 test('range rows need two usable samples', () => {
@@ -149,12 +155,14 @@ test('range rows need two usable samples', () => {
 			fastestTtft: 'Fastest TTFT',
 			slowestTtft: 'Slowest TTFT',
 			ttftRangeValue: '{value} (step {step})',
+			samplesWithRetry: '{count} steps (+{retried} retried excluded)',
 		};
 		return (dictionary[key] ?? key)
 			.replace('{value}', params.value ?? '')
 			.replace('{tps}', params.tps ?? '')
 			.replace('{count}', params.count ?? '')
-			.replace('{step}', params.step ?? '');
+			.replace('{step}', params.step ?? '')
+			.replace('{retried}', params.retried ?? '');
 	};
 	const useChat = (selector) => selector({
 		legacy: { nodes: [{ kind: 'assistant', messageId: 'm1', turn: 1 }] },
@@ -169,11 +177,11 @@ test('range rows need two usable samples', () => {
 	};
 	const row = {
 		turn: 1, steps: 2, llmMs: 900, toolMs: 0, ttftMs: 200, ttftSteps: 2,
-		ttftSamples: 1,
+		ttftSamples: 1, ttftSampleMs: 100,
 		fastestTtft: { step: 1, ms: 100 },
 		slowestTtft: { step: 1, ms: 100 },
 		decodeMs: 700, decodeTokens: 500, decodeSteps: 2, tps: 714,
-		speedSamples: 1,
+		speedSamples: 1, speedSampleMs: 700, speedSampleTokens: 500,
 		fastest: { step: 1, tokens: 500, decodeMs: 700, tps: 714 },
 		slowest: { step: 1, tokens: 500, decodeMs: 700, tps: 714 },
 	};
@@ -186,7 +194,10 @@ test('range rows need two usable samples', () => {
 
 	// A Host that predates the range fields must keep rendering the old dialog.
 	const legacyRow = { ...row };
-	for (const key of ['fastest', 'slowest', 'speedSamples', 'fastestTtft', 'slowestTtft', 'ttftSamples']) {
+	for (const key of [
+		'fastest', 'slowest', 'speedSamples', 'speedSampleMs', 'speedSampleTokens',
+		'fastestTtft', 'slowestTtft', 'ttftSamples', 'ttftSampleMs',
+	]) {
 		delete legacyRow[key];
 	}
 	const legacy = JSON.stringify(renderOpen({ turns: [legacyRow] }));

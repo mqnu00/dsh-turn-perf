@@ -55,12 +55,15 @@ test('one turn with one step produces TTFT, decode and TPS', () => {
 		ttftMs: 200,
 		ttftSteps: 1,
 		ttftSamples: 1,
+		ttftSampleMs: 200,
 		fastestTtft: { step: 0, ms: 200 },
 		slowestTtft: { step: 0, ms: 200 },
 		decodeMs: 800,
 		decodeTokens: 100,
 		decodeSteps: 1,
 		speedSamples: 1,
+		speedSampleMs: 800,
+		speedSampleTokens: 100,
 		fastest: { step: 0, tokens: 100, decodeMs: 800 },
 		slowest: { step: 0, tokens: 100, decodeMs: 800 },
 	});
@@ -89,6 +92,7 @@ test('multiple steps in one turn accumulate and retries do not double-count TTFT
 	assert.equal(bucket.ttftMs, 140); // step 0: 40ms, step 1: 100ms
 	assert.equal(bucket.ttftSteps, 2);
 	assert.equal(bucket.ttftSamples, 2);
+	assert.equal(bucket.ttftSampleMs, 140);
 	assert.deepEqual(bucket.fastestTtft, { step: 0, ms: 40 });
 	assert.deepEqual(bucket.slowestTtft, { step: 1, ms: 100 });
 	assert.equal(bucket.decodeMs, 260); // step 0: 60ms, step 1: 200ms
@@ -97,6 +101,8 @@ test('multiple steps in one turn accumulate and retries do not double-count TTFT
 	assert.equal(bucket.steps, 2);
 	// Both decode windows are under the sustained-sample threshold.
 	assert.equal(bucket.speedSamples, 0);
+	assert.equal(bucket.speedSampleMs, 0);
+	assert.equal(bucket.speedSampleTokens, 0);
 	assert.equal(bucket.fastest, null);
 	assert.equal(bucket.slowest, null);
 });
@@ -118,9 +124,12 @@ test('fastest and slowest track the widest and narrowest step speeds', () => {
 	]);
 	const bucket = state.turns['4'];
 	assert.equal(bucket.speedSamples, 3);
+	assert.equal(bucket.speedSampleMs, 2300);
+	assert.equal(bucket.speedSampleTokens, 250);
 	assert.deepEqual(bucket.fastest, { step: 1, tokens: 100, decodeMs: 500 });
 	assert.deepEqual(bucket.slowest, { step: 2, tokens: 30, decodeMs: 600 });
 	assert.equal(bucket.ttftSamples, 3);
+	assert.equal(bucket.ttftSampleMs, 300);
 	assert.deepEqual(bucket.fastestTtft, { step: 0, ms: 100 });
 	assert.deepEqual(bucket.slowestTtft, { step: 0, ms: 100 });
 	const row = turnPerfProjectionDefinition.wire.view(state).turns[0];
@@ -148,11 +157,15 @@ test('fastest and slowest TTFT track step latency', () => {
 	]);
 	const bucket = state.turns['9'];
 	assert.equal(bucket.ttftSamples, 3);
+	assert.equal(bucket.ttftSampleMs, 5400);
 	assert.deepEqual(bucket.fastestTtft, { step: 1, ms: 100 });
 	assert.deepEqual(bucket.slowestTtft, { step: 2, ms: 5000 });
+	assert.equal(bucket.speedSampleMs, 5600);
+	assert.equal(bucket.speedSampleTokens, 300);
 	const row = turnPerfProjectionDefinition.wire.view(state).turns[0];
 	assert.equal(row.fastestTtft.ms, 100);
 	assert.equal(row.slowestTtft.ms, 5000);
+	assert.equal(row.ttftSampleMs, 5400);
 	turnPerfProjectionDefinition.wire.viewSchema.parse({ turns: [row] });
 });
 
@@ -180,8 +193,11 @@ test('sub-threshold decode windows never become speed extremes', () => {
 	assert.deepEqual(bucket.slowest, bucket.fastest);
 	// TTFT has no sustained-window threshold: both steps compare.
 	assert.equal(bucket.ttftSamples, 2);
+	assert.equal(bucket.ttftSampleMs, 1000);
 	assert.deepEqual(bucket.fastestTtft, { step: 1, ms: 0 });
 	assert.deepEqual(bucket.slowestTtft, { step: 0, ms: 1000 });
+	assert.equal(bucket.speedSampleMs, MIN_SPEED_SAMPLE_MS);
+	assert.equal(bucket.speedSampleTokens, 20);
 });
 
 test('a retry after the first token keeps totals but skips the range sample', () => {
@@ -202,6 +218,9 @@ test('a retry after the first token keeps totals but skips the range sample', ()
 	assert.equal(bucket.slowest, null);
 	// The retry came after the first token, so TTFT remains comparable.
 	assert.equal(bucket.ttftSamples, 1);
+	assert.equal(bucket.ttftSampleMs, 100);
+	assert.equal(bucket.speedSampleMs, 0);
+	assert.equal(bucket.speedSampleTokens, 0);
 	assert.deepEqual(bucket.fastestTtft, { step: 0, ms: 100 });
 	assert.deepEqual(bucket.slowestTtft, { step: 0, ms: 100 });
 });
@@ -217,13 +236,49 @@ test('a retry before any token leaves decode comparable but skips TTFT', () => {
 	]);
 	const bucket = state.turns['8'];
 	assert.equal(bucket.speedSamples, 1);
+	assert.equal(bucket.speedSampleMs, 2000);
+	assert.equal(bucket.speedSampleTokens, 100);
 	assert.deepEqual(bucket.fastest, { step: 0, tokens: 100, decodeMs: 2000 });
 	// The first token arrived only after the failed attempt and its backoff.
 	assert.equal(bucket.ttftMs, 1000);
 	assert.equal(bucket.ttftSteps, 1);
 	assert.equal(bucket.ttftSamples, 0);
+	assert.equal(bucket.ttftSampleMs, 0);
 	assert.equal(bucket.fastestTtft, null);
 	assert.equal(bucket.slowestTtft, null);
+});
+
+test('TTFT averages use the same samples as the range', () => {
+	const state = fold([
+		event('step/start', 0, { turn: 10, step: 1 }),
+		event('llm/retry', 10, { turn: 10, step: 1 }),
+		event('llm/retry-started', 100, { turn: 10, step: 1, retry: 1 }),
+		event('assistant/attempt', 200, { turn: 10, step: 1, stream: [stream(20000)] }),
+		event('assistant/message', 30000, { turn: 10, step: 1, usage: { outputTokens: 100 } }),
+		event('step/end', 30010, { turn: 10, step: 1 }),
+		event('step/start', 31000, { turn: 10, step: 2 }),
+		event('assistant/attempt', 31100, { turn: 10, step: 2, stream: [stream(31600)] }),
+		event('assistant/message', 35000, { turn: 10, step: 2, usage: { outputTokens: 100 } }),
+		event('step/end', 35010, { turn: 10, step: 2 }),
+		event('step/start', 36000, { turn: 10, step: 3 }),
+		event('assistant/attempt', 36100, { turn: 10, step: 3, stream: [stream(36400)] }),
+		event('assistant/message', 39000, { turn: 10, step: 3, usage: { outputTokens: 100 } }),
+		event('step/end', 39010, { turn: 10, step: 3 }),
+	]);
+	const bucket = state.turns['10'];
+	// The whole-turn totals still include the retried step (20s TTFT).
+	assert.equal(bucket.ttftMs, 21000);
+	assert.equal(bucket.ttftSteps, 3);
+	// The compared/displayed average only uses the two clean samples.
+	assert.equal(bucket.ttftSamples, 2);
+	assert.equal(bucket.ttftSampleMs, 1000);
+	assert.deepEqual(bucket.fastestTtft, { step: 3, ms: 400 });
+	assert.deepEqual(bucket.slowestTtft, { step: 2, ms: 600 });
+	const row = turnPerfProjectionDefinition.wire.view(state).turns[0];
+	assert.equal(row.ttftSampleMs / row.ttftSamples, 500);
+	assert.ok(row.fastestTtft.ms <= row.ttftSampleMs / row.ttftSamples);
+	assert.ok(row.ttftSampleMs / row.ttftSamples <= row.slowestTtft.ms);
+	turnPerfProjectionDefinition.wire.viewSchema.parse({ turns: [row] });
 });
 
 test('tool time is paired by callId and attributed to the calling turn', () => {
