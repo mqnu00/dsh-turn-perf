@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Turn Performance",
-    "description": "Shows per-turn TTFT, decode speed (tok/s) and token count under each completed turn in the chat."
+    "description": "Shows per-turn TTFT and decode speed (tok/s), the fastest/slowest TTFT and step speeds, and the token count under each completed turn in the chat."
   }
 }

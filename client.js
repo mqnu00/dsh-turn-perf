@@ -26,7 +26,13 @@ window.__ModuleLoader__.load({
 			trigger: '本轮 {tps} tok/s',
 			triggerTtft: '本轮首字 {value}',
 			ttft: '首字时间（平均）',
+			fastestTtft: '最快首字时间',
+			slowestTtft: '最慢首字时间',
+			ttftRangeValue: '{value}（第 {step} 步）',
 			speedLabel: 'Token 输出速度',
+			fastest: '最快输出速度',
+			slowest: '最慢输出速度',
+			rangeValue: '{tps} tok/s（第 {step} 步 · {count} tok）',
 			tokensLabel: '输出 token',
 			stepsLabel: '步数',
 			samplesLabel: '首字样本数',
@@ -42,7 +48,13 @@ window.__ModuleLoader__.load({
 			trigger: 'Turn {tps} tok/s',
 			triggerTtft: 'Turn TTFT {value}',
 			ttft: 'Avg time to first token',
+			fastestTtft: 'Fastest TTFT',
+			slowestTtft: 'Slowest TTFT',
+			ttftRangeValue: '{value} (step {step})',
 			speedLabel: 'Output speed',
+			fastest: 'Fastest output speed',
+			slowest: 'Slowest output speed',
+			rangeValue: '{tps} tok/s (step {step} · {count} tok)',
 			tokensLabel: 'Output tokens',
 			stepsLabel: 'Steps',
 			samplesLabel: 'TTFT samples',
@@ -248,6 +260,29 @@ window.__ModuleLoader__.load({
 			const tps = row !== undefined && typeof row.tps === 'number' && row.tps > 0 ? row.tps : null;
 			const hasData = row !== undefined && (avgTtft !== null || tps !== null);
 
+			// Fastest/slowest arrive only once a turn has two usable step
+			// samples; a Host that predates them simply omits the fields, and
+			// a single sample would just repeat the aggregate row.
+			const fastestTtft = row?.fastestTtft ?? null;
+			const slowestTtft = row?.slowestTtft ?? null;
+			const showTtftRange = fastestTtft !== null && slowestTtft !== null
+				&& typeof row?.ttftSamples === 'number' && row.ttftSamples > 1;
+			const ttftRangeText = (sample) => tr('ttftRangeValue', {
+				value: formatDuration(sample.ms),
+				// Step numbers in the session log are 1-based already.
+				step: sample.step,
+			});
+
+			const fastest = row?.fastest ?? null;
+			const slowest = row?.slowest ?? null;
+			const showRange = fastest !== null && slowest !== null
+				&& typeof row?.speedSamples === 'number' && row.speedSamples > 1;
+			const rangeText = (sample) => tr('rangeValue', {
+				tps: formatTps(sample.tps),
+				step: sample.step,
+				count: formatExact(sample.tokens),
+			});
+
 			// Re-anchor whenever data returns after a gap or the action row was
 			// replaced by a reconnect. The old container is inert once detached.
 			useLayoutEffect(() => {
@@ -282,8 +317,12 @@ window.__ModuleLoader__.load({
 			h('div', { className: 'dtp_titleRule', 'aria-hidden': true }),
 			h('dl', { className: 'dtp_details', 'data-turn-perf-details': turnId },
 				h(Row, { label: tr('ttft'), value: formatDuration(avgTtft ?? 0) }),
+				showTtftRange && h(Row, { label: tr('fastestTtft'), value: ttftRangeText(fastestTtft) }),
+				showTtftRange && h(Row, { label: tr('slowestTtft'), value: ttftRangeText(slowestTtft) }),
 				h(Row, { label: tr('samplesLabel'), value: tr('steps', { count: row.ttftSteps }) }),
 				h(Row, { label: tr('speedLabel'), value: exactSpeed }),
+				showRange && h(Row, { label: tr('fastest'), value: rangeText(fastest) }),
+				showRange && h(Row, { label: tr('slowest'), value: rangeText(slowest) }),
 				h(Row, { label: tr('tokensLabel'), value: tr('tokens', { count: formatExact(row.decodeTokens) }) }),
 				h(Row, { label: tr('stepsLabel'), value: tr('steps', { count: row.steps }) }),
 				h(Row, { label: tr('modelTime'), value: formatDuration(row.llmMs) }),

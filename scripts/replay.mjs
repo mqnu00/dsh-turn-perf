@@ -27,5 +27,11 @@ const state = events.reduce(apply, initState());
 const view = turnPerfProjectionDefinition.wire.view(state);
 console.log(`events: ${events.length}, turns: ${view.turns.length}`);
 for (const row of view.turns) {
-	console.log(`turn ${row.turn}: ttft=${row.ttftMs}ms/${row.ttftSteps} decode=${row.decodeMs}ms/${row.decodeTokens}tok tps=${row.tps === null ? '-' : row.tps.toFixed(1)} steps=${row.steps}`);
+	const ttftRange = row.fastestTtft === null || row.slowestTtft === null
+		? 'ttftRange=-'
+		: `ttftRange=${row.fastestTtft.ms}ms@step${row.fastestTtft.step}..${row.slowestTtft.ms}ms@step${row.slowestTtft.step}`;
+	const range = row.fastest === null || row.slowest === null
+		? 'range=-'
+		: `fastest=${row.fastest.tps.toFixed(1)}@step${row.fastest.step} slowest=${row.slowest.tps.toFixed(1)}@step${row.slowest.step}`;
+	console.log(`turn ${row.turn}: ttft=${row.ttftMs}ms/${row.ttftSteps} decode=${row.decodeMs}ms/${row.decodeTokens}tok tps=${row.tps === null ? '-' : row.tps.toFixed(1)} steps=${row.steps} ${ttftRange} ${range}`);
 }

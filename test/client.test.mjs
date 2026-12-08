@@ -81,10 +81,17 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	const t = (key, params = {}) => dictionaries.turnPerf.en[key]
 		.replace('{value}', params.value ?? '')
 		.replace('{tps}', params.tps ?? '')
-		.replace('{count}', params.count ?? '');
+		.replace('{count}', params.count ?? '')
+		.replace('{step}', params.step ?? '');
 	const useProjection = () => ({ turns: [
 		{ turn: 1, steps: 3, llmMs: 800, toolMs: 120, ttftMs: 200, ttftSteps: 2,
-			decodeMs: 600, decodeTokens: 1234, decodeSteps: 3, tps: 125 },
+			ttftSamples: 2,
+			fastestTtft: { step: 1, ms: 40 },
+			slowestTtft: { step: 3, ms: 160 },
+			decodeMs: 600, decodeTokens: 1234, decodeSteps: 3, tps: 125,
+			speedSamples: 2,
+			fastest: { step: 1, tokens: 640, decodeMs: 2050, tps: 312.195 },
+			slowest: { step: 3, tokens: 120, decodeMs: 2500, tps: 48 } },
 	] });
 	// The action-row slot supplies a message id; the turn is resolved from Chat.
 	const useChat = (selector) => selector({
@@ -111,14 +118,83 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	const text = JSON.stringify(openElement);
 	assert.match(text, /Avg time to first token/);
 	assert.match(text, /100ms/);
+	assert.match(text, /Fastest TTFT/);
+	assert.match(text, /Slowest TTFT/);
+	assert.match(text, /40ms \(step 1\)/);
+	assert.match(text, /160ms \(step 3\)/);
 	assert.match(text, /125 tok\/s/);
 	assert.match(text, /1,234 tok/);
 	assert.match(text, /Tool time/);
 	assert.match(text, /Output speed/);
 	assert.match(text, /Output tokens/);
 	assert.match(text, /TTFT samples/);
+	assert.match(text, /Fastest output speed/);
+	assert.match(text, /Slowest output speed/);
+	assert.match(text, /312 tok\/s \(step 1 · 640 tok\)/);
+	assert.match(text, /48\.0 tok\/s \(step 3 · 120 tok\)/);
 	assert.doesNotMatch(text, /\{count\}/);
 	assert.doesNotMatch(text, /\{tps\}/);
+	assert.doesNotMatch(text, /\{step\}/);
+	assert.doesNotMatch(text, /\{value\}/);
+});
+
+test('range rows need two usable samples', () => {
+	const t = (key, params = {}) => {
+		const dictionary = {
+			label: 'Turn performance',
+			speedLabel: 'Output speed',
+			fastest: 'Fastest output speed',
+			slowest: 'Slowest output speed',
+			rangeValue: '{tps} tok/s (step {step} · {count} tok)',
+			fastestTtft: 'Fastest TTFT',
+			slowestTtft: 'Slowest TTFT',
+			ttftRangeValue: '{value} (step {step})',
+		};
+		return (dictionary[key] ?? key)
+			.replace('{value}', params.value ?? '')
+			.replace('{tps}', params.tps ?? '')
+			.replace('{count}', params.count ?? '')
+			.replace('{step}', params.step ?? '');
+	};
+	const useChat = (selector) => selector({
+		legacy: { nodes: [{ kind: 'assistant', messageId: 'm1', turn: 1 }] },
+	});
+	/** Render the dialog open for one projection value in a fresh module instance. */
+	const renderOpen = (projection) => {
+		const api = loadClient();
+		const { ctx, registered } = fakeContext();
+		api.factory(fakeRequire([true, null])).apply(ctx);
+		const component = registered['conversation.chat.assistant-actions']['dsh-turn-perf'].component;
+		return component({ messageId: 'm1', useChat, t, useProjection: () => projection });
+	};
+	const row = {
+		turn: 1, steps: 2, llmMs: 900, toolMs: 0, ttftMs: 200, ttftSteps: 2,
+		ttftSamples: 1,
+		fastestTtft: { step: 1, ms: 100 },
+		slowestTtft: { step: 1, ms: 100 },
+		decodeMs: 700, decodeTokens: 500, decodeSteps: 2, tps: 714,
+		speedSamples: 1,
+		fastest: { step: 1, tokens: 500, decodeMs: 700, tps: 714 },
+		slowest: { step: 1, tokens: 500, decodeMs: 700, tps: 714 },
+	};
+	const single = JSON.stringify(renderOpen({ turns: [row] }));
+	assert.match(single, /Output speed/);
+	assert.doesNotMatch(single, /Fastest output speed/);
+	assert.doesNotMatch(single, /Slowest output speed/);
+	assert.doesNotMatch(single, /Fastest TTFT/);
+	assert.doesNotMatch(single, /Slowest TTFT/);
+
+	// A Host that predates the range fields must keep rendering the old dialog.
+	const legacyRow = { ...row };
+	for (const key of ['fastest', 'slowest', 'speedSamples', 'fastestTtft', 'slowestTtft', 'ttftSamples']) {
+		delete legacyRow[key];
+	}
+	const legacy = JSON.stringify(renderOpen({ turns: [legacyRow] }));
+	assert.match(legacy, /Output speed/);
+	assert.doesNotMatch(legacy, /Fastest output speed/);
+	assert.doesNotMatch(legacy, /Slowest output speed/);
+	assert.doesNotMatch(legacy, /Fastest TTFT/);
+	assert.doesNotMatch(legacy, /Slowest TTFT/);
 });
 
 test('portal container is inserted between the usage pill and the clock', () => {
