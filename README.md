@@ -16,7 +16,8 @@ It is a dependency-free, dual-face Cordis bundle: no build step, no runtime pack
 
 The speed pill sits between "usage" and the clock; clicking it opens the per-turn detail panel:
 
-![Per-turn speed pill and its detail dialog in the DSH Web GUI](https://github.com/user-attachments/assets/38394db3-9d83-4493-bf15-e826abf2ced9)
+<img width="835" height="535" alt="image" src="https://github.com/user-attachments/assets/adbd238f-e779-47aa-9b66-a83d9326416a" />
+
 
 ## Install
 
