@@ -16,7 +16,7 @@ DSH 内置统计条显示的是**整个会话**的平均 TTFT 与生成速度。
 
 速度小标签位于「用量」和时钟之间，点击即可展开该轮的详细数据：
 
-![DSH Web GUI 中的逐轮速度标签与详情弹窗](https://github.com/user-attachments/assets/38394db3-9d83-4493-bf15-e826abf2ced9)
+<img width="835" height="535" alt="image" src="https://github.com/user-attachments/assets/adbd238f-e779-47aa-9b66-a83d9326416a" />
 
 ## 安装
 
