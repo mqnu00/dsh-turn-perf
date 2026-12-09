@@ -1,0 +1,106 @@
+<!doctype html>
+<!--
+  Offline visual harness for the running-row strip.
+
+  It mimics the built-in "深度求索中，用时 … ···" row (the hashed class names are
+  cosmetic here) and drives the presenter with fixed frames, so a headless
+  browser can render a still image of the feature without a live Session:
+
+    chromium --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+      --force-device-scale-factor=2 --window-size=1000,72 \
+      --virtual-time-budget=3000 --screenshot=docs/running-strip.png \
+      scripts/strip-harness.html
+
+  Swap the `<html lang>` attribute to check the English copy.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>running strip harness</title>
+<style>
+  :root{
+    --dsh-content-font-size:14px;
+    --dsh-content-font-size-secondary:13px;
+    --dsh-content-font-delta:0px;
+    --dsw-alias-label-deep-diving:#4d6bfe;
+    --dsw-alias-label-tertiary:#8a8f98;
+  }
+  body{margin:0;padding:24px;background:#fff;font-family:-apple-system,"PingFang SC",system-ui,sans-serif}
+  /* mimic of the built-in running row (EvIC1a_running*), hashed names aside */
+  .running{--dsh-chat-flow-gap:12px;color:var(--dsw-alias-label-deep-diving);
+    font-size:calc(var(--dsh-content-font-size,14px) - 2px);
+    line-height:calc(22px + var(--dsh-content-font-delta,0px));
+    flex-direction:column;align-items:flex-start;display:flex}
+  .runningDivider{display:none}
+  .runningContent{align-items:center;gap:6px;min-width:0;display:inline-flex}
+  .runningIcon{width:14px;height:14px;display:inline-flex;flex:none;background:currentColor;border-radius:50%;opacity:.7}
+  .runningText{font-variant-numeric:tabular-nums;min-width:0}
+  .visuallyHidden{clip:rect(0 0 0 0);white-space:nowrap;width:1px;height:1px;position:absolute;overflow:hidden}
+</style>
+</head>
+<body>
+  <div class="running" data-chat-running="true">
+    <span class="visuallyHidden" role="status" aria-live="polite">深度求索中</span>
+    <span class="runningDivider" aria-hidden="true"></span>
+    <span class="runningContent">
+      <span class="runningIcon" aria-hidden="true"></span>
+      <span class="runningText">深度求索中，用时 4分16秒 ···</span>
+    </span>
+  </div>
+
+<script>
+window.__ModuleLoader__ = { load(module) { window.__module = module } };
+// Static harness: no rAF loop, the script below paints fixed frames instead.
+window.requestAnimationFrame = () => 0;
+window.cancelAnimationFrame = () => {};
+</script>
+<script src="../client.js"></script>
+<script>
+  const React = {
+    createElement: (...args) => ({ args }),
+    Fragment: Symbol.for('fragment'),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: (value) => ({ current: value }),
+    useLayoutEffect: () => {},
+    useEffect: (fn) => { fn() },
+  };
+  const ReactDOM = { createPortal: (children) => children };
+  const api = window.__module.factory((name) => {
+    if (name === 'react') return React;
+    if (name === 'react-dom') return ReactDOM;
+    throw new Error('unexpected require ' + name);
+  });
+  api.apply({
+    effect: (fn) => fn(),
+    locale: { register: () => {} },
+    slots: { inject: (_slot, factory) => factory(), register: () => {} },
+  });
+
+  const settled = (step, opts) => ({
+    kind: 'assistant', turn: 1, step,
+    blocks: [{ kind: 'reasoning', text: 'x'.repeat(opts.chars / 2) }, { kind: 'text', text: 'y'.repeat(opts.chars / 2) }],
+    timing: { stepStartTime: 0, firstTokenTime: opts.ttft, completedTime: opts.ttft + opts.decode },
+    usage: { outputTokens: opts.tokens },
+  });
+
+  const nodes = [
+    settled(1, { chars: 4200, tokens: 1200, ttft: 2400, decode: 15000 }),
+    settled(2, { chars: 3600, tokens: 1010, ttft: 1620, decode: 12100 }),
+  ];
+
+  const feed = (chars) => {
+    api._stripFeed.digest = api._stripDigest({
+      legacy: { nodes, partial: { turn: 2, step: 3, blocks: [{ kind: 'reasoning', text: 'a'.repeat(chars) }] } },
+    });
+  };
+
+  // Fixed frames: the open step streams 260 characters every 200 ms.
+  for (const [at, chars] of [[0, 0], [200, 260], [400, 520], [600, 780], [800, 1040], [1000, 1300], [1200, 1560]]) {
+    feed(chars);
+    api._paintStrip(at);
+  }
+  const strip = document.querySelector('[data-turn-perf-live]');
+  document.body.dataset.probe = JSON.stringify({ text: strip.textContent, title: strip.title });
+</script>
+</body>
+</html>
