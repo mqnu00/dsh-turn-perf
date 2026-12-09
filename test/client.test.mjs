@@ -4,13 +4,47 @@ import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 
-/** Minimal DOM surface so the portaled dialog and injected CSS can be exercised. */
+/**
+ * Minimal element for the surfaces `client.js` touches: the path-slot anchors
+ * it inserts and the parts of its running-strip node.
+ */
+function fakeElement(tagName = 'span') {
+	return {
+		tagName: String(tagName).toUpperCase(),
+		className: '',
+		dataset: {},
+		style: {},
+		textContent: '',
+		title: '',
+		hidden: false,
+		children: [],
+		parentNode: null,
+		lastElementChild: null,
+		setAttribute(name, value) { this[name] = value; },
+		appendChild(child) {
+			child.parentNode = this;
+			this.children.push(child);
+			this.lastElementChild = child;
+			return child;
+		},
+		removeChild(child) {
+			const index = this.children.indexOf(child);
+			if (index >= 0) this.children.splice(index, 1);
+			child.parentNode = null;
+			this.lastElementChild = this.children.at(-1) ?? null;
+			return child;
+		},
+		remove() { this.parentNode?.removeChild(this); },
+	};
+}
+
+/** Minimal DOM surface so the portaled dialog, injected CSS, and strip can be exercised. */
 globalThis.document = {
-	body: {},
+	body: fakeElement('body'),
 	head: { appendChild: () => {} },
-	documentElement: {},
+	documentElement: { dataset: {} },
 	querySelector: () => null,
-	createElement: () => ({ dataset: {}, style: {}, textContent: '', remove: () => {} }),
+	createElement: (tag) => fakeElement(tag),
 	addEventListener: () => {},
 	removeEventListener: () => {},
 };
@@ -45,7 +79,8 @@ function fakeContext() {
 
 /**
  * Fake React: hooks are inert (no DOM in these tests), `useState` consumes a
- * queue so the dialog can be rendered in its open state.
+ * queue so the dialog can be rendered in its open state, and `useEffect` runs
+ * its body once so the running-strip feed is written like a real commit would.
  */
 function fakeRequire(states = [false, null]) {
 	const queue = [...states];
@@ -56,7 +91,7 @@ function fakeRequire(states = [false, null]) {
 			useState: (initial) => [queue.shift() ?? (typeof initial === 'function' ? initial() : initial), () => {}],
 			useRef: (value) => ({ current: value }),
 			useLayoutEffect: () => {},
-			useEffect: () => {},
+			useEffect: (fn) => { fn(); },
 		};
 		if (name === 'react-dom') return { createPortal: (children) => children };
 		throw new Error(`unexpected require: ${name}`);
@@ -73,10 +108,14 @@ test('client module registers locale, scoped styles and one turn-tail entry', ()
 	api.apply(ctx);
 	assert.ok(dictionaries.turnPerf?.zh?.ttft);
 	assert.ok(dictionaries.turnPerf?.en?.speed);
-	assert.equal(effects.length, 2);
+	assert.ok(dictionaries.turnPerf?.zh?.livePrevTip);
+	assert.equal(effects.length, 3);
 	const entry = registered['conversation.chat.assistant-actions']['dsh-turn-perf'];
 	assert.ok(entry, 'turn-tail entry must be registered');
 	assert.equal(entry.definition.locale, 'turnPerf');
+	const presenter = registered['conversation.composer.dock']['dsh-turn-perf-live'];
+	assert.ok(presenter, 'running-strip publisher must be registered');
+	assert.equal(presenter.definition.locale, 'turnPerf');
 
 	const t = (key, params = {}) => dictionaries.turnPerf.en[key]
 		.replace('{value}', params.value ?? '')
@@ -291,4 +330,252 @@ test('client renders nothing without a projection row', () => {
 	assert.equal(component({ messageId: 'm4', useChat, useProjection: undefined, t }), null);
 	assert.equal(component({ messageId: 'm4', useChat, useProjection: () => undefined, t }), null);
 	assert.equal(component({ messageId: undefined, useChat, useProjection: () => ({ turns: [] }), t }), null);
+});
+
+/** One finalized Assistant node with durable timing and provider usage. */
+function settledNode(step, options = {}) {
+	const { reasoning = 100, text = 100, args = 0, tokens = 64, start = 0, first = 1620, end = 2664 } = options;
+	return {
+		kind: 'assistant',
+		turn: 1,
+		step,
+		blocks: [
+			{ kind: 'reasoning', text: 'x'.repeat(reasoning) },
+			{ kind: 'text', text: 'y'.repeat(text) },
+			...(args > 0 ? [{ kind: 'tool-call', argsRaw: 'z'.repeat(args) }] : []),
+		],
+		timing: { stepStartTime: start, firstTokenTime: first, completedTime: end },
+		usage: { outputTokens: tokens },
+	};
+}
+
+test('running digest reads the newest settled step and the live characters', () => {
+	const api = loadClient().factory(fakeRequire());
+	const digest = api._stripDigest({
+		legacy: {
+			nodes: [
+				{ kind: 'user', turn: 1 },
+				settledNode(1, { tokens: 32 }),
+				settledNode(2),
+			],
+			partial: {
+				turn: 2,
+				step: 1,
+				blocks: [{ kind: 'reasoning', text: 'abc' }, { kind: 'tool-call', argsRaw: '{"q":1}' }],
+			},
+		},
+	});
+	assert.equal(digest.prev.turn, 1);
+	assert.equal(digest.prev.step, 2);
+	assert.equal(digest.prev.ttftMs, 1620);
+	assert.equal(digest.prev.decodeMs, 1044);
+	assert.equal(digest.prev.tokens, 64);
+	assert.ok(Math.abs(digest.prev.tps - 64 / 1.044) < 1e-9);
+	assert.deepEqual(digest.live, { turn: 2, step: 1, chars: 10 });
+	// 200 characters over 64 tokens plus 200 over 32 → 400 / 96.
+	assert.ok(Math.abs(digest.charsPerToken - 400 / 96) < 1e-9);
+});
+
+test('running digest ignores interrupted steps and short decode windows', () => {
+	const api = loadClient().factory(fakeRequire());
+	const interrupted = { ...settledNode(1), timing: undefined, usage: undefined, interrupted: true };
+	const burst = settledNode(2, { first: 5000, end: 5178, tokens: 79 });
+	const digest = api._stripDigest({ legacy: { nodes: [interrupted, burst], partial: null } });
+	assert.equal(digest.prev.step, 2);
+	assert.equal(digest.prev.ttftMs, 5000);
+	assert.equal(digest.prev.tps, null, 'a 178 ms window is a chunk burst, not a rate');
+	assert.equal(digest.live, null);
+	// Calibration still uses that step's characters and tokens.
+	assert.ok(Math.abs(digest.charsPerToken - 200 / 79) < 1e-9);
+
+	const empty = api._stripDigest({ legacy: { nodes: [interrupted], partial: null } });
+	assert.equal(empty.prev, null);
+	assert.equal(empty.live, null);
+	assert.equal(empty.charsPerToken, 2.5, 'no settled usage falls back to the constant');
+});
+
+test('running strip paints the previous step beside the clock label', () => {
+	const api = loadClient().factory(fakeRequire());
+	const globe = (key, params = {}) => ({
+		livePrev: 'Last step',
+		liveNow: 'This step',
+		liveTtft: 'TTFT {value}',
+		liveSpeed: '{tps} tok/s',
+		liveNowSpeed: '~{tps} tok/s',
+		liveTokens: '{count} tok out',
+		liveDecode: 'decode {value}',
+		livePrevTip: 'Previous step (step {step}): {detail}',
+		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
+	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
+
+	const running = fakeElement('div');
+	const content = running.appendChild(fakeElement('span'));
+	const original = document.querySelector;
+	document.querySelector = (selector) => (selector === '[data-chat-running]' ? running : null);
+	try {
+		api._stripFeed.digest = api._stripDigest({ legacy: { nodes: [settledNode(2)], partial: null } });
+		api._stripFeed.t = globe;
+		assert.equal(api._paintStrip(1000), true);
+		const strip = content.lastElementChild;
+		assert.equal(strip.className, 'dtp_live');
+		assert.equal(strip.children[0].textContent, 'Last step TTFT 1.62s · 61.3 tok/s');
+		assert.equal(strip.children[1].textContent, '');
+		assert.equal(strip.children[2].hidden, true);
+		assert.match(strip.title, /Previous step \(step 2\): TTFT 1\.62s · 61\.3 tok\/s · 64 tok out · decode 1\.04s/);
+
+		// Two samples 500 ms apart: 200 characters → 400 chars/s over 3.125 chars/token.
+		api._stripFeed.digest = api._stripDigest({
+			legacy: { nodes: [settledNode(2)], partial: { turn: 2, step: 1, blocks: [{ kind: 'reasoning', text: 'a'.repeat(50) }] } },
+		});
+		api._paintStrip(1200);
+		assert.equal(strip.children[2].hidden, true, 'one sample is not a rate yet');
+		api._stripFeed.digest = api._stripDigest({
+			legacy: { nodes: [settledNode(2)], partial: { turn: 2, step: 1, blocks: [{ kind: 'reasoning', text: 'a'.repeat(250) }] } },
+		});
+		api._paintStrip(1700);
+		assert.equal(strip.children[1].textContent, '·');
+		assert.equal(strip.children[2].hidden, false);
+		assert.equal(strip.children[2].textContent, 'This step ~128 tok/s');
+		assert.match(strip.title, /This step: ~128 tok\/s from 3\.1 chars\/token/);
+
+		// A stall keeps the last rate, then the sliding window pulls it down.
+		api._paintStrip(3400);
+		assert.equal(strip.children[2].textContent, 'This step ~76.8 tok/s');
+
+		// No anchor and no digest both take the strip off screen.
+		api._stripFeed.digest = null;
+		assert.equal(api._paintStrip(3600), false);
+		assert.equal(content.children.length, 0);
+	} finally {
+		document.querySelector = original;
+		api._stripFeed.digest = null;
+		api._stripFeed.t = null;
+	}
+});
+
+test('running strip publisher feeds the presenter and renders nothing', () => {
+	const api = loadClient().factory(fakeRequire());
+	const { ctx, registered } = fakeContext();
+	api.apply(ctx);
+	const entry = registered['conversation.composer.dock']['dsh-turn-perf-live'];
+	const snapshot = {
+		legacy: {
+			nodes: [settledNode(1)],
+			partial: { turn: 2, step: 1, blocks: [{ kind: 'reasoning', text: 'hello' }] },
+		},
+	};
+	const element = entry.component({
+		useChat: (selector) => selector(snapshot),
+		useProjection: () => ({ turns: [{ turn: 2, ttftSamples: 2, ttftSampleMs: 5000, speedSamples: 2, speedSampleMs: 2000, speedSampleTokens: 220 }] }),
+		t: (key) => key,
+	});
+	assert.equal(element, null);
+	assert.equal(document.documentElement.dataset.turnPerfReady, '1');
+	assert.deepEqual(api._stripFeed.average, { turn: 2, ttftMs: 2500, tps: 110, steps: 2 });
+	assert.equal(api._stripFeed.digest.prev.step, 1);
+	assert.deepEqual(api._stripFeed.digest.live, { turn: 2, step: 1, chars: 5 });
+	// Without a Chat or projection seat the feed stays empty instead of throwing.
+	assert.equal(entry.component({ t: (key) => key }), null);
+	api._stripFeed.digest = null;
+	api._stripFeed.t = null;
+});
+
+test('a stalled stream drops the live half instead of a zero rate', () => {
+	const api = loadClient().factory(fakeRequire());
+	const running = fakeElement('div');
+	const content = running.appendChild(fakeElement('span'));
+	const original = document.querySelector;
+	document.querySelector = (selector) => (selector === '[data-chat-running]' ? running : null);
+	try {
+		api._stripFeed.t = (key, params = {}) => `${key}${params.tps === undefined ? '' : ` ${params.tps}`}`;
+		const live = { turn: 1, step: 2, blocks: [{ kind: 'text', text: 'a'.repeat(60) }] };
+		api._stripFeed.digest = api._stripDigest({ legacy: { nodes: [settledNode(1)], partial: live } });
+		api._paintStrip(1000);
+		api._paintStrip(1600);
+		const strip = content.lastElementChild;
+		assert.equal(strip.children[2].hidden, true, 'no growth is not a rate');
+		assert.equal(strip.children[1].textContent, '');
+	} finally {
+		document.querySelector = original;
+		api._stripFeed.digest = null;
+		api._stripFeed.t = null;
+	}
+});
+
+test('turn average skips rows that have no clean samples', () => {
+	const api = loadClient().factory(fakeRequire());
+	assert.equal(api._turnAverageOf(undefined), null);
+	assert.equal(api._turnAverageOf({ turns: [] }), null);
+	assert.equal(api._turnAverageOf({ turns: [{ turn: 1, ttftSamples: 0, speedSamples: 0 }] }), null);
+	const average = api._turnAverageOf({ turns: [
+		{ turn: 1, ttftSamples: 0, ttftSampleMs: 0, speedSamples: 0, speedSampleMs: 0, speedSampleTokens: 0 },
+		{ turn: 2, ttftSamples: 2, ttftSampleMs: 4000, speedSamples: 2, speedSampleMs: 2000, speedSampleTokens: 200 },
+	] });
+	assert.deepEqual(average, { turn: 2, ttftMs: 2000, tps: 100, steps: 2 });
+});
+
+test('the left half falls back to the turn average when a step has no timestamps', () => {
+	const api = loadClient().factory(fakeRequire());
+	const running = fakeElement('div');
+	const content = running.appendChild(fakeElement('span'));
+	const original = document.querySelector;
+	document.querySelector = (selector) => (selector === '[data-chat-running]' ? running : null);
+	const tr = (key, params = {}) => ({
+		livePrev: 'Last step',
+		liveTurn: 'This turn',
+		liveNow: 'This step',
+		liveTtft: 'TTFT {value}',
+		liveSpeed: '{tps} tok/s',
+		liveNowSpeed: '~{tps} tok/s',
+		liveTokens: '{count} tok out',
+		liveDecode: 'decode {value}',
+		livePrevTip: 'Previous step (step {step}): {detail}',
+		liveTurnTip: "This turn's average ({steps} samples): {detail}",
+		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
+	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
+	try {
+		api._stripFeed.t = tr;
+		// A step that settled while this browser was connected, then a reconnect
+		// wiped every first-token timestamp: the exact reading disappears.
+		const untimed = {
+			kind: 'assistant', turn: 1, step: 2,
+			blocks: [{ kind: 'reasoning', text: 'x'.repeat(60) }],
+			timing: { stepStartTime: null, firstTokenTime: null, completedTime: 5000 },
+			usage: { outputTokens: 40 },
+		};
+		api._stripFeed.digest = api._stripDigest({
+			legacy: { nodes: [untimed], partial: { turn: 1, step: 3, blocks: [{ kind: 'reasoning', text: 'a'.repeat(120) }] } },
+		});
+		assert.equal(api._stripFeed.digest.prev, null, 'untimed nodes cannot produce a step reading');
+		api._stripFeed.average = { turn: 1, ttftMs: 2400, tps: 126.5, steps: 2 };
+		api._paintStrip(1000);
+		const strip = content.lastElementChild;
+		assert.equal(strip.children[0].textContent, 'This turn TTFT 2.40s · 127 tok/s');
+		assert.equal(strip.children[0].hidden, false);
+		assert.equal(strip.children[2].hidden, true, 'one character sample is not a rate yet');
+		assert.match(strip.title, /This turn's average \(2 samples\)/);
+
+		// Once the open step streams for half a second, both halves share the row.
+		api._stripFeed.digest = api._stripDigest({
+			legacy: { nodes: [untimed], partial: { turn: 1, step: 3, blocks: [{ kind: 'reasoning', text: 'a'.repeat(600) }] } },
+		});
+		api._paintStrip(1600);
+		assert.equal(strip.children[0].textContent, 'This turn TTFT 2.40s · 127 tok/s', 'the left half stays put');
+		assert.equal(strip.children[1].textContent, '·');
+		assert.equal(strip.children[2].hidden, false);
+		assert.match(strip.children[2].textContent, /^This step ~\d+(\.\d)? tok\/s$/);
+
+		// A step with timestamps wins over the average as soon as one exists.
+		api._stripFeed.digest = api._stripDigest({
+			legacy: { nodes: [untimed, settledNode(3)], partial: { turn: 1, step: 4, blocks: [{ kind: 'reasoning', text: 'b'.repeat(200) }] } },
+		});
+		api._paintStrip(2000);
+		assert.equal(strip.children[0].textContent, 'Last step TTFT 1.62s · 61.3 tok/s');
+		assert.doesNotMatch(strip.title, /average/);
+	} finally {
+		document.querySelector = original;
+		api._stripFeed.digest = null;
+		api._stripFeed.average = null;
+		api._stripFeed.t = null;
+	}
 });

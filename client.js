@@ -10,6 +10,12 @@
  * two-column dl of label/value rows. Values come from the `turnPerf` session
  * projection via the standard `useProjection` seat.
  *
+ * The same module also feeds the built-in running row ("深度求索中，用时 4分16秒
+ * ···"): a publisher entry in the composer dock reads the newest settled step
+ * and the open step's streamed characters from the Chat snapshot, and a DOM
+ * presenter appends one strip to the right of that row's label — the running
+ * row itself declares no slot.
+ *
  * No Harness Client package is imported; every color, radius, and font comes
  * from a theme token (with a neutral fallback).
  */
@@ -43,6 +49,17 @@ window.__ModuleLoader__.load({
 			samples: '{count} 个样本',
 			modelTime: '模型时间',
 			toolTime: '工具时间',
+			livePrev: '上一步',
+			liveNow: '本步',
+			liveTurn: '本轮',
+			liveTtft: '首字 {value}',
+			liveSpeed: '{tps} tok/s',
+			liveNowSpeed: '~{tps} tok/s',
+			liveTokens: '{count} tok 输出',
+			liveDecode: '解码 {value}',
+			livePrevTip: '上一步（第 {step} 步）：{detail}',
+			liveTurnTip: '本轮平均（{steps} 个样本）：{detail}（上一步的逐字时间戳只有亲眼看过那一步的流才在浏览器里，重连后读不到，所以这里退回本轮平均）',
+			liveNowTip: '本步：~{tps} tok/s 是流式字符折算的实时估算（{ratio} 字符/token），提供方用量要等该步结束才到',
 		};
 		const en = {
 			label: 'Turn performance',
@@ -66,6 +83,17 @@ window.__ModuleLoader__.load({
 			samples: '{count} samples',
 			modelTime: 'Model time',
 			toolTime: 'Tool time',
+			livePrev: 'Last step',
+			liveNow: 'This step',
+			liveTurn: 'This turn',
+			liveTtft: 'TTFT {value}',
+			liveSpeed: '{tps} tok/s',
+			liveNowSpeed: '~{tps} tok/s',
+			liveTokens: '{count} tok out',
+			liveDecode: 'decode {value}',
+			livePrevTip: 'Previous step (step {step}): {detail}',
+			liveTurnTip: "This turn's average ({steps} samples): {detail} (a step's first-token timestamp only exists in a browser that watched that step stream, so it falls back to the turn average after a reconnect)",
+			liveNowTip: 'This step: ~{tps} tok/s is a live estimate from streamed characters ({ratio} chars/token); provider usage lands when the step ends',
 		};
 
 		/** Compact duration for the trigger; the dialog shows the same precision. */
@@ -90,6 +118,475 @@ window.__ModuleLoader__.load({
 			if (typeof turn === 'number') return turn;
 			if (turn !== null && typeof turn === 'object' && typeof turn.turn === 'number') return turn.turn;
 			return undefined;
+		}
+
+		// ─── Running-row strip ───────────────────────────────────────────────────
+		// The built-in "深度求索中，用时 …" row declares no slot, so this plugin
+		// keeps one DOM presenter that appends a strip beside its label, plus a
+		// publisher that feeds it from the Chat snapshot. A settled step gives
+		// exact numbers (its timing and provider usage are durable); the open step
+		// only exposes streamed characters, so its rate is an estimate and is
+		// marked with "~". Everything here is browser-only: the presenter starts
+		// its own animation-frame loop and the Node tests call the painters.
+
+		/** Gap between two strip paints (ms): five DOM updates per second. */
+		const STRIP_PAINT_MS = 200;
+		/** Sliding window one live rate is measured over. */
+		const STRIP_WINDOW_MS = 1600;
+		/** Shortest span a live rate needs before it is a rate, not a rounding gap. */
+		const STRIP_MIN_SPAN_MS = 500;
+		/** Decode window a settled step needs before its rate is shown (chunk bursts read as spikes). */
+		const STRIP_MIN_DECODE_MS = 250;
+		/** Fallback characters per output token when no settled step can calibrate it. */
+		const STRIP_CHARS_PER_TOKEN = 2.5;
+		/** Bounds of the calibrated characters-per-token ratio. */
+		const STRIP_CHARS_PER_TOKEN_MIN = 1.2;
+		const STRIP_CHARS_PER_TOKEN_MAX = 6;
+		/** Settled steps that calibrate characters per output token. */
+		const STRIP_CALIBRATION_STEPS = 8;
+
+		/** Provider-reported completion tokens, guarded like the Host fold. */
+		function outputTokensOf(usage) {
+			const value = usage?.outputTokens;
+			return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+		}
+
+		/** Streamed characters of one Assistant block list: reasoning, text, Tool arguments. */
+		function blockChars(blocks) {
+			if (!Array.isArray(blocks)) return 0;
+			let chars = 0;
+			for (const block of blocks) {
+				if (block === null || typeof block !== 'object') continue;
+				if (typeof block.text === 'string') chars += block.text.length;
+				else if (typeof block.argsRaw === 'string') chars += block.argsRaw.length;
+			}
+			return chars;
+		}
+
+		/**
+		 * One settled Assistant node as an exact step reading.
+		 * @param {object} node - a finalized `legacy.nodes` entry.
+		 * @returns {object | null} the reading, or null without step timing.
+		 */
+		function settledReading(node) {
+			const timing = node?.timing;
+			if (timing === null || typeof timing !== 'object') return null;
+			const startTime = timing.stepStartTime;
+			const firstTokenTime = timing.firstTokenTime;
+			if (typeof startTime !== 'number' || typeof firstTokenTime !== 'number') return null;
+			if (!Number.isFinite(startTime) || !Number.isFinite(firstTokenTime)) return null;
+			const completedTime = timing.completedTime;
+			const decodeMs = typeof completedTime === 'number' && Number.isFinite(completedTime)
+				? Math.max(0, completedTime - firstTokenTime)
+				: null;
+			const tokens = outputTokensOf(node.usage);
+			return {
+				turn: typeof node.turn === 'number' ? node.turn : null,
+				step: typeof node.step === 'number' ? node.step : null,
+				ttftMs: Math.max(0, firstTokenTime - startTime),
+				decodeMs: decodeMs ?? 0,
+				tokens: tokens ?? 0,
+				chars: blockChars(node.blocks),
+				tps: tokens !== null && decodeMs !== null && decodeMs >= STRIP_MIN_DECODE_MS
+					? tokens / (decodeMs / 1000)
+					: null,
+			};
+		}
+
+		/** Newest settled Assistant reading: the step before the one being streamed. */
+		function previousReading(nodes) {
+			if (!Array.isArray(nodes)) return null;
+			for (let index = nodes.length - 1; index >= 0; index -= 1) {
+				if (nodes[index]?.kind !== 'assistant') continue;
+				const reading = settledReading(nodes[index]);
+				if (reading !== null) return reading;
+			}
+			return null;
+		}
+
+		/**
+		 * Characters per output token, calibrated on the newest settled steps that
+		 * reported usage. The provider bills reasoning, text, and Tool arguments as
+		 * output tokens, so the same block list is measured on both sides.
+		 * @param {Array} nodes - finalized Chat nodes.
+		 * @returns {number} a bounded ratio.
+		 */
+		function charsPerToken(nodes) {
+			if (!Array.isArray(nodes)) return STRIP_CHARS_PER_TOKEN;
+			let chars = 0;
+			let tokens = 0;
+			let used = 0;
+			for (let index = nodes.length - 1; index >= 0 && used < STRIP_CALIBRATION_STEPS; index -= 1) {
+				const node = nodes[index];
+				if (node?.kind !== 'assistant') continue;
+				const reading = settledReading(node);
+				if (reading === null || reading.tokens <= 0 || reading.chars <= 0) continue;
+				chars += reading.chars;
+				tokens += reading.tokens;
+				used += 1;
+			}
+			if (tokens <= 0) return STRIP_CHARS_PER_TOKEN;
+			const ratio = chars / tokens;
+			if (!Number.isFinite(ratio) || ratio <= 0) return STRIP_CHARS_PER_TOKEN;
+			return Math.min(Math.max(ratio, STRIP_CHARS_PER_TOKEN_MIN), STRIP_CHARS_PER_TOKEN_MAX);
+		}
+
+		/**
+		 * Everything the running strip shows, read from one Chat snapshot.
+		 * @param {object} snapshot - Chat snapshot (`legacy` carries nodes + the live blocks).
+		 * @returns {object} previous reading, live step, and the calibration ratio.
+		 */
+		function stripDigest(snapshot) {
+			const legacy = snapshot?.legacy;
+			const settled = settledDigest(Array.isArray(legacy?.nodes) ? legacy.nodes : NO_NODES);
+			return {
+				prev: settled.prev,
+				live: liveStepOf(legacy?.partial),
+				charsPerToken: settled.charsPerToken,
+			};
+		}
+
+		/** Shared empty node list, so the settled memo keeps hitting on empty snapshots. */
+		const NO_NODES = [];
+
+		/** The open step's streamed characters, or null while no step streams. */
+		function liveStepOf(partial) {
+			if (partial === null || typeof partial !== 'object') return null;
+			return {
+				turn: typeof partial.turn === 'number' ? partial.turn : null,
+				step: typeof partial.step === 'number' ? partial.step : null,
+				chars: blockChars(partial.blocks),
+			};
+		}
+
+		/** Cached settled half of the digest: only a settling message changes it. */
+		let settledMemo = { nodes: null, value: { prev: null, charsPerToken: STRIP_CHARS_PER_TOKEN } };
+
+		/**
+		 * Settled half of the digest for one node list. The Chat builder rebuilds
+		 * `nodes` only when a message settles, so this scan rides that identity
+		 * instead of every streamed frame.
+		 * @param {Array} nodes - finalized Chat nodes.
+		 * @returns {object} the newest settled reading and the calibration ratio.
+		 */
+		function settledDigest(nodes) {
+			if (nodes === settledMemo.nodes) return settledMemo.value;
+			settledMemo = { nodes, value: { prev: previousReading(nodes), charsPerToken: charsPerToken(nodes) } };
+			return settledMemo.value;
+		}
+
+		/** Last digest handed to the selector, keyed by the snapshot arrays it came from. */
+		let digestMemo = { nodes: null, blocks: null, json: '', value: null };
+
+		/**
+		 * Digest as JSON, so one `useChat` selector re-renders only on real change.
+		 * @param {object} snapshot - Chat snapshot.
+		 * @returns {string} stable JSON for equal snapshots.
+		 */
+		function stripDigestJson(snapshot) {
+			const legacy = snapshot?.legacy;
+			const nodes = Array.isArray(legacy?.nodes) ? legacy.nodes : NO_NODES;
+			const blocks = legacy?.partial?.blocks ?? null;
+			if (nodes === digestMemo.nodes && blocks === digestMemo.blocks) return digestMemo.json;
+			const value = stripDigest(snapshot);
+			digestMemo = { nodes, blocks, json: JSON.stringify(value), value };
+			return digestMemo.json;
+		}
+
+		/** Parsed digest for JSON produced by {@link stripDigestJson}. */
+		function stripDigestOf(json) {
+			return json === digestMemo.json ? digestMemo.value : JSON.parse(json);
+		}
+
+		/** Publisher → presenter hand-off: digest, this turn's durable average, translate face. */
+		const stripFeed = { digest: null, average: null, t: null };
+
+		/**
+		 * Clean-sample average of the newest turn the projection serves: the durable
+		 * fallback for the left half. A step's first-token time only exists in the
+		 * browser that watched it stream (`finalNode.timing` is a client-observed
+		 * value), so after a reconnect every settled step reads as untimed and the
+		 * exact reading disappears — the projection keeps it on the Host.
+		 * @param {object | undefined} projection - `turnPerf` value.
+		 * @returns {object | null} `{turn, ttftMs, tps, steps}` or null.
+		 */
+		function turnAverageOf(projection) {
+			const rows = projection?.turns;
+			if (!Array.isArray(rows)) return null;
+			for (let index = rows.length - 1; index >= 0; index -= 1) {
+				const row = rows[index];
+				if (row === null || typeof row !== 'object') continue;
+				const ttftMs = typeof row.ttftSampleMs === 'number' && row.ttftSamples > 0
+					? row.ttftSampleMs / row.ttftSamples
+					: null;
+				const tps = typeof row.speedSampleMs === 'number' && row.speedSamples > 0 && row.speedSampleMs > 0
+					? row.speedSampleTokens / (row.speedSampleMs / 1000)
+					: null;
+				if (ttftMs === null && tps === null) continue;
+				return { turn: typeof row.turn === 'number' ? row.turn : null, ttftMs, tps, steps: row.ttftSamples ?? 0 };
+			}
+			return null;
+		}
+
+		/** Live-rate series of the open step (one running row exists at a time). */
+		const stripSeries = { key: '', samples: [], rate: null };
+
+		/** Drop the series: the open step changed, stopped, or rewound. */
+		function resetStripSeries() {
+			stripSeries.key = '';
+			stripSeries.samples = [];
+			stripSeries.rate = null;
+		}
+
+		/**
+		 * Push one character sample and return the smoothed tok/s of the open step.
+		 * @param {object | null} live - live step from the digest.
+		 * @param {number} ratio - characters per output token.
+		 * @param {number} now - frame timestamp (ms).
+		 * @returns {number | null} tok/s, or null while the window is too short.
+		 */
+		function sampleStripRate(live, ratio, now) {
+			if (live === null || live.chars <= 0) {
+				resetStripSeries();
+				return null;
+			}
+			const key = `${live.turn}:${live.step}`;
+			if (key !== stripSeries.key) {
+				stripSeries.key = key;
+				stripSeries.samples = [];
+				stripSeries.rate = null;
+			}
+			const samples = stripSeries.samples;
+			const previous = samples[samples.length - 1];
+			// A block-end replaces streamed text with its normalized form, which
+			// can shrink the count; start over instead of reading a negative delta.
+			if (previous !== undefined && live.chars < previous.chars) samples.length = 0;
+			samples.push({ at: now, chars: live.chars });
+			const floor = now - STRIP_WINDOW_MS;
+			while (samples.length > 2 && samples[0].at < floor) samples.shift();
+			const first = samples[0];
+			const last = samples[samples.length - 1];
+			const span = last.at - first.at;
+			if (samples.length < 2 || span < STRIP_MIN_SPAN_MS) return stripSeries.rate;
+			const rate = Math.max(0, last.chars - first.chars) / (span / 1000) / ratio;
+			if (!Number.isFinite(rate)) return stripSeries.rate;
+			stripSeries.rate = stripSeries.rate === null ? rate : stripSeries.rate * 0.6 + rate * 0.4;
+			return stripSeries.rate;
+		}
+
+		/** "首字 1.62s · 61.3 tok/s" with whichever half the reading reported. */
+		function formatReading(tr, reading) {
+			const parts = [];
+			if (Number.isFinite(reading.ttftMs)) parts.push(tr('liveTtft', { value: formatDuration(reading.ttftMs) }));
+			if (reading.tps !== null && Number.isFinite(reading.tps)) parts.push(tr('liveSpeed', { tps: formatTps(reading.tps) }));
+			return parts.join(' · ');
+		}
+
+		/** "上一步 首字 1.62s · 61.3 tok/s" for the step that just settled. */
+		function formatPrevious(tr, prev) {
+			const detail = formatReading(tr, prev);
+			return detail === '' ? '' : `${tr('livePrev')} ${detail}`;
+		}
+
+		/** "本轮 首字 2.4s · 126 tok/s" when that step's timestamps are unavailable. */
+		function formatTurnAverage(tr, average) {
+			const detail = formatReading(tr, average);
+			return detail === '' ? '' : `${tr('liveTurn')} ${detail}`;
+		}
+
+		/**
+		 * Multi-line tooltip: which step the left reading came from, why it may be a
+		 * turn average, and what "~" means.
+		 * @param {Function} tr - translate face.
+		 * @param {object} state - prev/prevText/average/averageText/rate/ratio.
+		 * @returns {string} title text.
+		 */
+		function formatStripTitle(tr, state) {
+			const lines = [];
+			const prev = state.prev;
+			if (state.prevText !== '' && prev !== null) {
+				const detail = [
+					formatReading(tr, prev),
+					prev.tokens > 0 ? tr('liveTokens', { count: formatExact(prev.tokens) }) : null,
+					prev.decodeMs > 0 ? tr('liveDecode', { value: formatDuration(prev.decodeMs) }) : null,
+				].filter((part) => part !== null && part !== '').join(' · ');
+				lines.push(tr('livePrevTip', { step: prev.step ?? '?', detail }));
+			}
+			if (state.averageText !== '' && state.average !== null) {
+				lines.push(tr('liveTurnTip', { steps: state.average.steps, detail: formatReading(tr, state.average) }));
+			}
+			if (state.rate !== null) lines.push(tr('liveNowTip', { tps: formatTps(state.rate), ratio: state.ratio.toFixed(1) }));
+			return lines.join('\n');
+		}
+
+		/** The running row's label container — the built-in row is the only anchor. */
+		function runningLabelContent() {
+			if (typeof document === 'undefined') return null;
+			const running = document.querySelector('[data-chat-running]');
+			const content = running?.lastElementChild;
+			return content ?? null;
+		}
+
+		/** DOM parts of the single strip, built on first paint. */
+		const stripParts = { root: null, prev: null, sep: null, now: null };
+
+		/** Build (once) and attach the strip to the running label. */
+		function attachStrip(content) {
+			if (stripParts.root === null) {
+				const root = document.createElement('span');
+				root.className = 'dtp_live';
+				root.setAttribute('data-turn-perf-live', '');
+				const prev = document.createElement('span');
+				prev.className = 'dtp_liveSeg';
+				const sep = document.createElement('span');
+				sep.className = 'dtp_liveSep';
+				sep.textContent = '·';
+				const now = document.createElement('span');
+				now.className = 'dtp_liveSeg';
+				root.appendChild(prev);
+				root.appendChild(sep);
+				root.appendChild(now);
+				stripParts.root = root;
+				stripParts.prev = prev;
+				stripParts.sep = sep;
+				stripParts.now = now;
+			}
+			if (stripParts.root.parentNode !== content) content.appendChild(stripParts.root);
+			return stripParts;
+		}
+
+		/** Take the strip off screen (the running row ended or has nothing to show). */
+		function detachStrip() {
+			const root = stripParts.root;
+			if (root !== null && root.parentNode !== null) root.parentNode.removeChild(root);
+		}
+
+		/**
+		 * Paint one frame of the running strip.
+		 * @param {number} now - frame timestamp (ms).
+		 * @returns {boolean} whether anything is on screen.
+		 */
+		function paintStrip(now) {
+			const content = runningLabelContent();
+			const digest = stripFeed.digest;
+			if (content === null || digest === null) {
+				resetStripSeries();
+				detachStrip();
+				return false;
+			}
+			const tr = typeof stripFeed.t === 'function' ? stripFeed.t : fallbackTranslate;
+			const rate = sampleStripRate(digest.live, digest.charsPerToken, now);
+			const prev = digest.prev;
+			const average = stripFeed.average;
+			const prevText = prev === null ? '' : formatPrevious(tr, prev);
+			// The left half never goes blank while a turn runs: without the exact
+			// per-step reading the durable turn average stands in for it.
+			const averageText = prevText === '' && average !== null ? formatTurnAverage(tr, average) : '';
+			const leftText = prevText !== '' ? prevText : averageText;
+			// A stalled stream decays to zero; a "~0.0 tok/s" tail would read as a
+			// defect, so the live half simply leaves the row instead.
+			const nowText = rate === null || rate < 0.1
+				? ''
+				: `${tr('liveNow')} ${tr('liveNowSpeed', { tps: formatTps(rate) })}`;
+			if (leftText === '' && nowText === '') {
+				detachStrip();
+				return false;
+			}
+			const parts = attachStrip(content);
+			parts.prev.textContent = leftText;
+			parts.prev.hidden = leftText === '';
+			parts.sep.textContent = leftText !== '' && nowText !== '' ? '·' : '';
+			parts.now.textContent = nowText;
+			parts.now.hidden = nowText === '';
+			parts.root.title = formatStripTitle(tr, {
+				prev,
+				prevText,
+				average,
+				averageText,
+				rate,
+				ratio: digest.charsPerToken,
+			});
+			return true;
+		}
+
+		/** rAF handle of the running presenter (null while parked). */
+		let stripFrame = null;
+		/** Timestamp of the last paint, so the loop throttles to STRIP_PAINT_MS. */
+		let stripPaintedAt = 0;
+
+		/** One animation frame: repaint at most every STRIP_PAINT_MS. */
+		function onStripFrame(timestamp) {
+			stripFrame = requestAnimationFrame(onStripFrame);
+			if (timestamp - stripPaintedAt < STRIP_PAINT_MS) return;
+			stripPaintedAt = timestamp;
+			paintStrip(timestamp);
+		}
+
+		/**
+		 * Start the presenter. Browser-only by construction: without
+		 * `requestAnimationFrame` (Node tests) the painters are called directly.
+		 * @returns {Function} disposer that cancels the loop.
+		 */
+		function startStripPresenter() {
+			if (typeof requestAnimationFrame !== 'function' || stripFrame !== null) return () => {};
+			stripFrame = requestAnimationFrame(onStripFrame);
+			return () => {
+				if (stripFrame !== null) cancelAnimationFrame(stripFrame);
+				stripFrame = null;
+				resetStripSeries();
+				detachStrip();
+			};
+		}
+
+		/** Active dictionary for paints the slot hands no translate face to. */
+		function fallbackDictionary() {
+			const lang = typeof document !== 'undefined' ? document.documentElement?.lang : undefined;
+			const language = typeof lang === 'string' && lang !== '' ? lang : (typeof navigator !== 'undefined' ? navigator.language : '');
+			return String(language ?? '').toLowerCase().startsWith('zh') ? zh : en;
+		}
+
+		/** Translate one string outside React (the presenter has no slot props). */
+		function fallbackTranslate(key, params = {}) {
+			const dictionary = fallbackDictionary();
+			const template = dictionary[key] ?? en[key] ?? key;
+			return String(template).replace(/\{(\w+)\}/g, (match, name) => (
+				params[name] === undefined ? match : String(params[name])));
+		}
+
+		/** Selector used when a composition gives the publisher no Chat seat. */
+		function noChatSnapshot() {
+			return '';
+		}
+
+		/**
+		 * Mark the document once the publisher has a seat. A missing strip then
+		 * has an answer in DevTools: absent marker means the slot never mounted,
+		 * present marker means the running row or the Snapshot was empty. The name
+		 * differs from the strip's own attribute so `[data-turn-perf-live]` stays
+		 * one unique element.
+		 */
+		function markPublisherReady() {
+			const dataset = typeof document === 'undefined' ? undefined : document.documentElement?.dataset;
+			if (dataset === undefined || dataset === null) return;
+			if (dataset.turnPerfReady !== '1') dataset.turnPerfReady = '1';
+		}
+
+		/**
+		 * Feed the running strip from the Chat snapshot; renders nothing itself
+		 * (the presenter mounts into the built-in running row's own DOM).
+		 */
+		function RunningStripPublisher({ useChat, useProjection, t }) {
+			const chatHook = typeof useChat === 'function' ? useChat : noChatSnapshot;
+			const json = chatHook((snapshot) => stripDigestJson(snapshot));
+			const projection = typeof useProjection === 'function' ? useProjection('turnPerf') : undefined;
+			const tr = typeof t === 'function' ? t : null;
+			useEffect(() => {
+				stripFeed.digest = typeof json === 'string' && json !== '' ? stripDigestOf(json) : null;
+				stripFeed.average = turnAverageOf(projection);
+				stripFeed.t = tr;
+				markPublisherReady();
+			}, [json, tr, projection]);
+			return null;
 		}
 
 		const PANEL_MARGIN = 12;
@@ -395,6 +892,11 @@ window.__ModuleLoader__.load({
 			'.dtp_details{color:var(--dsw-alias-label-tertiary);grid-template-columns:minmax(76px,auto) minmax(0,1fr);gap:6px 16px;margin:0;display:grid}',
 			'.dtp_details dt,.dtp_details dd{min-width:0;margin:0}',
 			'.dtp_details dd{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right}',
+			'.dtp_live{display:inline-flex;align-items:center;gap:4px;min-width:0;white-space:nowrap;overflow:hidden;opacity:.75;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);font-variant-numeric:tabular-nums;line-height:inherit}',
+			'.dtp_liveSeg{min-width:0;overflow:hidden;text-overflow:ellipsis}',
+			'.dtp_liveSeg[hidden]{display:none}',
+			'.dtp_liveSep{opacity:.55}',
+			'@media (width<=520px){.dtp_live{display:none}}',
 		].join('\n');
 
 		function apply(ctx) {
@@ -410,14 +912,33 @@ window.__ModuleLoader__.load({
 				document.head.appendChild(tag);
 				return () => tag.remove();
 			}, 'dsh-turn-perf: dialog styles');
+			ctx.effect(startStripPresenter, 'dsh-turn-perf: running strip');
 			ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
 				name: 'conversation.chat.assistant-actions',
 				id: 'dsh-turn-perf',
 				order: 40,
 				locale: NS,
 			}, TurnPerfPill));
+			// The running row has no slot of its own, so the publisher only needs a
+			// seat that outlives every Turn: the composer dock renders on each
+			// Session and this entry renders nothing.
+			ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+				name: 'conversation.composer.dock',
+				id: 'dsh-turn-perf-live',
+				order: 900,
+				locale: NS,
+			}, RunningStripPublisher));
 		}
 
-		return { inject, apply, _mountTargetFrom: mountTargetFrom, _mountTargetFor: mountTargetFor };
+		return {
+			inject,
+			apply,
+			_mountTargetFrom: mountTargetFrom,
+			_mountTargetFor: mountTargetFor,
+			_stripDigest: stripDigest,
+			_stripFeed: stripFeed,
+			_paintStrip: paintStrip,
+			_turnAverageOf: turnAverageOf,
+		};
 	},
 });
