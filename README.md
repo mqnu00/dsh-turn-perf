@@ -21,6 +21,7 @@ While a turn runs, the plugin also appends a compact strip to the right of the b
   - the baseline is kept per Session in `sessionStorage`, so a page reload does not reset it; a page opened *after* the turn started has no earlier baseline, and the tooltip says so
 
 It is a dependency-free, dual-face Cordis bundle: no build step, no runtime package imports.
+Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Preview
 
