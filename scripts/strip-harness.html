@@ -96,10 +96,17 @@ window.cancelAnimationFrame = () => {};
 
   // Durable inputs the presenter reads beside the Chat digest.
   api._stripFeed.average = { turn: 2, ttftMs: 1620, tps: 88, steps: 3, tokens: 12400 };
-  api._stripFeed.sessionTokens = 25412000;
+  const sessionUsage = (chars) => ({
+    uncachedInputTokens: 1200,
+    cacheReadTokens: 780000 + Math.round(chars * 40),
+    cacheWriteTokens: 0,
+    outputTokens: 12400,
+  });
+  api._stripFeed.sessionUsage = sessionUsage(0);
 
   // Fixed frames: the open step streams 260 characters every 200 ms.
   for (const [at, chars] of [[0, 0], [200, 260], [400, 520], [600, 780], [800, 1040], [1000, 1300], [1200, 1560]]) {
+    api._stripFeed.sessionUsage = sessionUsage(chars);
     feed(chars);
     api._paintStrip(at);
   }
