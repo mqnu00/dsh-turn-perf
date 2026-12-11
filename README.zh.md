@@ -16,6 +16,7 @@ DSH 内置统计条显示的是**整个会话**的平均 TTFT 与生成速度。
 - 万一拿不到那一步的精确读数，左半段就退回 Host 投影里的**本轮平均**：`本轮 首字 3.7s · 144 tok/s`（悬停显示样本数与原因）。左半段因此永远不会是空的——这一点很重要，因为浏览器里的「每步首字时间」是 `finalNode.timing` 这种**客户端观测值**：只有亲眼看那一步流过才存在，页面重连或历史重载后所有已结束步骤都读作「无时间戳」，精确读数会整段消失
 - 当前步一开始输出，就换成**本步**的实时速度：`本步 ~98 tok/s`。提供方用量要等该步组装完成才到，所以这一步的速度只能用流式字符数折算，前面带 `~` 表示估算；悬停提示会写明折算比例（字符/token，按该轮已结束的步骤自动校准）
 - 流停住时实时速度会自然衰减到 0，此时 `本步` 半段直接隐藏，避免出现 `~0.0 tok/s` 这种「像坏了」的读数
+- **用量**：本轮已经输出的 token 数，实时跳动——已结算的步骤取投影里的 `decodeTokens`，当前步用字符估算，单位自动在 k/m 之间切换；悬停能看到本轮精确值（含本步估算了多少）、以及**会话累计**（输入+缓存+输出，来自 `tokenUsage` 投影，就是内置底栏「25.4M tok」那个量的明细）
 
 这是一个零依赖、双端（Host + Client）的 Cordis bundle：无需构建，运行时不引入任何包。
 
@@ -66,6 +67,7 @@ dsh plugin --profile web add /dsh-turn-perf 的绝对路径
   - 内置的「深度求索中」一行**没有声明插槽**，所以由一段模块级的 DOM 呈现器负责：取 `[data-chat-running]` 的最后一个子元素（即标签容器），把一条 `.dtp_live` 追加到它的最后一个子节点位置上——也就是「用时 XX」的右侧
   - 呈现器跑一条 200ms 节流的 `requestAnimationFrame` 循环，用最近 1.6s 的字符增量算出速度，并用 8 个已结束步骤的字数/token 比例把字符折算成 token；该步结束后，精确读数会立刻替换掉估算值
   - 左半段的取值顺序：先要 Chat 快照里那一步的精确读数；拿不到就退回 `useProjection('turnPerf')` 里最近一轮的平均（`ttftSampleMs/ttftSamples`、`speedSampleTokens/speedSampleMs`，都是 Host 持久化的干净样本），所以重连之后左半段也不会空
+  - 用量段：`turnPerf` 的 `decodeTokens`（本轮已结算输出）+ 当前步的字符估算；会话累计读 `useProjection('tokenUsage')`（`uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`），只放在 tooltip 里，不占条面
   - 上一步读数要求该步有 durability 时间戳（`timing.stepStartTime/firstTokenTime/completedTime`）且解码窗口不短于 250ms；被中断的步骤、以及只跑了 178ms 的分块突发不会伪造出一个速度
   - 发布者挂上座位后会在 `<html>` 上盖一个 `data-turn-perf-ready="1"`：排查「为什么没显示」时先看这个属性——没有它就说明插槽没挂载，有它就说明当时没有可显示的数据（运行行或快照是空的）
 

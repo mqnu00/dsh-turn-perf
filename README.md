@@ -16,6 +16,7 @@ While a turn runs, the plugin also appends a compact strip to the right of the b
 - when that reading is unavailable, the left half falls back to the Host projection's **turn average** — `本轮 首字 3.7s · 144 tok/s` (hover shows the sample count and why): a step's first-token time lives in `finalNode.timing`, a *client-observed* value that only exists in the browser that watched the step stream, so a reconnect makes every settled step look untimed
 - as soon as the open step streams, the **current step**'s live speed — `本步 ~98 tok/s`. Provider usage only lands when the step assembles, so this half is estimated from streamed characters and marked with `~`; the tooltip names the characters-per-token ratio, calibrated on that turn's settled steps
 - a stalled stream decays to zero, and the live half then leaves the row instead of showing `~0.0 tok/s`
+- **usage**: how many output tokens this turn has produced so far, ticking live — settled steps come from the projection's `decodeTokens`, the open step from its character estimate, and the unit switches between k and m; hover for the exact turn figure, how much of it is the open step's estimate, and the **session total** (input + cache + output from the `tokenUsage` projection — the same quantity the built-in footer shows as `25.4M tok`)
 
 It is a dependency-free, dual-face Cordis bundle: no build step, no runtime package imports.
 
@@ -68,6 +69,7 @@ Reload the Web GUI once after installation. Browser-side changes only appear wit
   - the built-in running row **declares no slot**, so a module-level DOM presenter takes `[data-chat-running]`'s last element child (the label container) and appends one `.dtp_live` node after it — i.e. to the right of the elapsed time;
   - the presenter runs one `requestAnimationFrame` loop throttled to 200 ms, derives the rate from the character delta over the last 1.6 s, and converts characters to tokens with the ratio calibrated on the last eight settled steps; the exact reading replaces the estimate as soon as the step assembles;
   - a settled reading needs its durable timing (`timing.stepStartTime/firstTokenTime/completedTime`) and a decode window of at least 250 ms, so interrupted steps and 178 ms chunk bursts never fabricate a speed;
+  - the usage segment adds the projection's `decodeTokens` (settled output) to the open step's character estimate, and reads `useProjection('tokenUsage')` (`uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`) for the session total, which stays in the tooltip;
   - the left half prefers the step's exact reading from the Chat snapshot and otherwise falls back to `useProjection('turnPerf')`'s average of the newest turn (`ttftSampleMs/ttftSamples`, `speedSampleTokens/speedSampleMs` — clean samples the Host persists), so a reconnect never blanks it;
   - the publisher stamps `data-turn-perf-ready="1"` on `<html>` once it has a seat, so "no strip" can be diagnosed in DevTools: a missing attribute means the slot never mounted, a present one means the running row or the Chat snapshot was empty.
 
