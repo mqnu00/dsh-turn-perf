@@ -1,6 +1,6 @@
 {
   "name": "dsh-turn-perf",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Per-turn TPS / TTFT / decode stats, including fastest and slowest TTFT and step speeds, for the DeepSeek Harness Web GUI",
   "keywords": [
     "deepseek-harness",

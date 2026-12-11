@@ -407,7 +407,8 @@ test('running strip paints the previous step beside the clock label', () => {
 		livePrevTip: 'Previous step (step {step}): {detail}',
 		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
 		liveUsage: 'Usage {value} tok',
-		liveUsageTip: 'Usage: {turn} tok output this turn (including {live} estimated for the open step) · {session} tok this session',
+		liveUsageTip: 'This turn: {total} tok = {input} in + {cacheRead} cache read + {cacheWrite} cache write + {output} out (out includes {live} est) · {session} session',
+		liveUsageTipOutputOnly: 'This turn: {total} tok, output only · {session} session',
 	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
 
 	const running = fakeElement('div');
@@ -439,6 +440,7 @@ test('running strip paints the previous step beside the clock label', () => {
 		assert.equal(strip.children[2].hidden, false);
 		assert.equal(strip.children[2].textContent, 'This step ~128 tok/s');
 		assert.match(strip.title, /This step: ~128 tok\/s from 3\.1 chars\/token/);
+		// No token-usage projection → output-only fallback for the open turn.
 		assert.equal(strip.children[4].textContent, 'Usage 80 tok');
 		assert.equal(strip.children[3].textContent, '·');
 
@@ -479,13 +481,20 @@ test('running strip publisher feeds the presenter and renders nothing', () => {
 	assert.equal(document.documentElement.dataset.turnPerfReady, '1');
 	assert.deepEqual(api._stripFeed.average, { turn: 2, ttftMs: 2500, tps: 110, steps: 2, tokens: 4000 });
 	assert.equal(api._stripFeed.average.tokens, 4000);
-	assert.equal(api._stripFeed.sessionTokens, 420900);
+	assert.deepEqual(api._stripFeed.sessionUsage, {
+		uncachedInputTokens: 900,
+		cacheReadTokens: 300000,
+		cacheWriteTokens: 0,
+		outputTokens: 120000,
+	});
 	assert.equal(api._stripFeed.digest.prev.step, 1);
 	assert.deepEqual(api._stripFeed.digest.live, { turn: 2, step: 1, chars: 5 });
 	// Without a Chat or projection seat the feed stays empty instead of throwing.
 	assert.equal(entry.component({ t: (key) => key }), null);
 	api._stripFeed.digest = null;
 	api._stripFeed.t = null;
+	api._stripFeed.sessionUsage = null;
+	api._resetUsageBaseline();
 });
 
 test('a stalled stream drops the live half instead of a zero rate', () => {
@@ -554,10 +563,13 @@ test('the left half falls back to the turn average when a step has no timestamps
 		liveTurnTip: "This turn's average ({steps} samples): {detail}",
 		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
 		liveUsage: 'Usage {value} tok',
-		liveUsageTip: 'Usage: {turn} tok output this turn (including {live} estimated for the open step) · {session} tok this session',
+		liveUsageTip: 'This turn: {total} tok = {input} in + {cacheRead} cache read + {cacheWrite} cache write + {output} out (out includes {live} est) · {session} session',
+		liveUsageTipOutputOnly: 'This turn: {total} tok, output only · {session} session',
 	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
 	try {
 		api._stripFeed.t = tr;
+		api._stripFeed.sessionUsage = null;
+		api._resetUsageBaseline();
 		// A step that settled while this browser was connected, then a reconnect
 		// wiped every first-token timestamp: the exact reading disappears.
 		const untimed = {
@@ -600,5 +612,91 @@ test('the left half falls back to the turn average when a step has no timestamps
 		api._stripFeed.digest = null;
 		api._stripFeed.average = null;
 		api._stripFeed.t = null;
+	}
+});
+
+test('usage counts uncached input and cache reads, not just output', () => {
+	const store = new Map();
+	globalThis.sessionStorage = {
+		getItem: (key) => (store.has(key) ? store.get(key) : null),
+		setItem: (key, value) => { store.set(key, value); },
+	};
+	try {
+		const before = { uncachedInputTokens: 1000, cacheReadTokens: 200000, cacheWriteTokens: 0, outputTokens: 5000 };
+		const after = { uncachedInputTokens: 3000, cacheReadTokens: 900000, cacheWriteTokens: 0, outputTokens: 12000 };
+
+		const first = loadClient().factory(fakeRequire());
+		first._stripFeed.sessionId = 's1';
+		assert.equal(first._turnUsageOf(7, before).total, 0, 'the first sight of a turn is the baseline');
+		const turn = first._turnUsageOf(7, after);
+		assert.equal(turn.total, 2000 + 700000 + 7000);
+		assert.deepEqual(turn.parts, {
+			uncachedInputTokens: 2000,
+			cacheReadTokens: 700000,
+			cacheWriteTokens: 0,
+			outputTokens: 7000,
+		});
+
+		// A reload restores the persisted baseline instead of starting over.
+		const reloaded = loadClient().factory(fakeRequire());
+		reloaded._stripFeed.sessionId = 's1';
+		assert.equal(reloaded._turnUsageOf(7, after).total, 709000);
+		// A new turn rebases on its own first sight.
+		assert.equal(reloaded._turnUsageOf(8, after).total, 0);
+	} finally {
+		delete globalThis.sessionStorage;
+	}
+});
+
+test('the usage segment shows the billed total with its breakdown', () => {
+	const api = loadClient().factory(fakeRequire());
+	api._stripFeed.sessionId = null;
+	api._resetUsageBaseline();
+	const running = fakeElement('div');
+	const content = running.appendChild(fakeElement('span'));
+	const original = document.querySelector;
+	document.querySelector = (selector) => (selector === '[data-chat-running]' ? running : null);
+	const tr = (key, params = {}) => ({
+		livePrev: 'Last step',
+		liveTurn: 'This turn',
+		liveNow: 'This step',
+		liveTtft: 'TTFT {value}',
+		liveSpeed: '{tps} tok/s',
+		liveNowSpeed: '~{tps} tok/s',
+		liveTokens: '{count} tok out',
+		liveDecode: 'decode {value}',
+		livePrevTip: 'Previous step (step {step}): {detail}',
+		liveTurnTip: "This turn's average ({steps} samples): {detail}",
+		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
+		liveUsage: 'Usage {value} tok',
+		liveUsageTip: 'This turn: {total} tok = {input} in + {cacheRead} cache read + {cacheWrite} cache write + {output} out (out includes {live} est) · {session} session',
+		liveUsageTipOutputOnly: 'This turn: {total} tok, output only · {session} session',
+	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
+	try {
+		api._stripFeed.t = tr;
+		// A turn that is streaming its second step; its first step already settled.
+		const digest = api._stripDigest({ legacy: {
+			nodes: [settledNode(1)],
+			partial: { turn: 7, step: 2, blocks: [{ kind: 'reasoning', text: '' }] },
+		} });
+		api._stripFeed.digest = digest;
+		api._stripFeed.sessionUsage = { uncachedInputTokens: 1000, cacheReadTokens: 200000, cacheWriteTokens: 0, outputTokens: 5000 };
+		api._paintStrip(1000);
+		let strip = content.lastElementChild;
+		assert.equal(strip.children[4].hidden, true, 'the baseline paint has no turn usage yet');
+
+		api._stripFeed.sessionUsage = { uncachedInputTokens: 3000, cacheReadTokens: 900000, cacheWriteTokens: 0, outputTokens: 12000 };
+		api._paintStrip(1200);
+		strip = content.lastElementChild;
+		assert.equal(strip.children[4].hidden, false);
+		assert.equal(strip.children[4].textContent, 'Usage 709k tok');
+		assert.match(strip.title, /This turn: 709,000 tok = 2,000 in \+ 700,000 cache read \+ 0 cache write \+ 7,000 out/);
+		assert.match(strip.title, /915,000 session/);
+	} finally {
+		document.querySelector = original;
+		api._stripFeed.digest = null;
+		api._stripFeed.t = null;
+		api._stripFeed.sessionUsage = null;
+		api._resetUsageBaseline();
 	}
 });

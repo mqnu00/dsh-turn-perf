@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Turn Performance",
-    "description": "Shows per-turn TTFT and decode speed (tok/s), the fastest/slowest TTFT and step speeds, and the token count under each completed turn in the chat. Beside the running clock it also shows the previous step's TTFT and speed (or the turn average), a live estimate for the open step, and the turn's token usage so far."
+    "description": "Shows per-turn TTFT and decode speed (tok/s), the fastest/slowest TTFT and step speeds, and the token count under each completed turn in the chat. Beside the running clock it also shows the previous step's TTFT and speed (or the turn average), a live estimate for the open step, and the turn's billed usage (uncached input + cache read + cache write + output)."
   }
 }

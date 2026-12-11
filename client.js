@@ -57,7 +57,9 @@ window.__ModuleLoader__.load({
 			liveNowSpeed: '~{tps} tok/s',
 			liveTokens: '{count} tok 输出',
 			liveUsage: '用量 {value} tok',
-			liveUsageTip: '用量：本轮输出 {turn} tok（含本步实时估算 {live}）· 会话累计 {session} tok',
+			liveUsageTip: '本轮用量 {total} tok = 未缓存输入 {input} + 缓存读 {cacheRead} + 缓存写 {cacheWrite} + 输出 {output}（输出含本步实时估算 {live}）· 会话累计 {session} tok',
+			liveUsageTipOutputOnly: '本轮用量 {total} tok（只统计输出：本回合开始前页面未打开，拿不到输入/缓存的基线）· 会话累计 {session} tok',
+			liveUsagePartial: '注意：本回合开始之后页面才打开，输入/缓存只从那时起算',
 			liveDecode: '解码 {value}',
 			livePrevTip: '上一步（第 {step} 步）：{detail}',
 			liveTurnTip: '本轮平均（{steps} 个样本）：{detail}（上一步的逐字时间戳只有亲眼看过那一步的流才在浏览器里，重连后读不到，所以这里退回本轮平均）',
@@ -93,7 +95,9 @@ window.__ModuleLoader__.load({
 			liveNowSpeed: '~{tps} tok/s',
 			liveTokens: '{count} tok out',
 			liveUsage: 'Usage {value} tok',
-			liveUsageTip: 'Usage: {turn} tok output this turn (including {live} estimated for the open step) · {session} tok this session',
+			liveUsageTip: 'This turn: {total} tok = {input} uncached input + {cacheRead} cache read + {cacheWrite} cache write + {output} output (output includes {live} estimated for the open step) · {session} tok this session',
+			liveUsageTipOutputOnly: 'This turn: {total} tok, output only — the page was not open when the turn started, so there is no input/cache baseline · {session} tok this session',
+			liveUsagePartial: 'Note: the page opened after this turn started, so input and cache are counted from that point on',
 			liveDecode: 'decode {value}',
 			livePrevTip: 'Previous step (step {step}): {detail}',
 			liveTurnTip: "This turn's average ({steps} samples): {detail} (a step's first-token timestamp only exists in a browser that watched that step stream, so it falls back to the turn average after a reconnect)",
@@ -314,7 +318,91 @@ window.__ModuleLoader__.load({
 		}
 
 		/** Publisher → presenter hand-off: digest, turn stats, session tokens, translate face. */
-		const stripFeed = { digest: null, average: null, sessionTokens: null, t: null };
+		const stripFeed = { digest: null, average: null, sessionUsage: null, sessionId: null, t: null };
+
+		/** Session-total bucket names and the sessionStorage key of the turn baseline. */
+		const USAGE_BUCKETS = ['uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens'];
+		const USAGE_STORE_PREFIX = 'dsh-turn-perf:usage:';
+
+		/** Sum of the billed buckets of one usage record (input + cache traffic + output). */
+		function billedOf(usage) {
+			if (usage === null || typeof usage !== 'object') return 0;
+			let total = 0;
+			for (const key of USAGE_BUCKETS) {
+				const value = usage[key];
+				if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
+			}
+			return total;
+		}
+
+		/**
+		 * The turn's usage baseline: the session totals captured when the turn was
+		 * first seen. The delta to *now* is the turn's own billed usage, which is
+		 * the only way to count input and cache traffic per turn — the `turnPerf`
+		 * projection keeps output tokens only, and the client-visible steps miss
+		 * every step whose message never became a visible row.
+		 * @type {{turn: number | null, usage: object | null}}
+		 */
+		let usageBaseline = { turn: null, usage: null };
+
+		/**
+		 * Remember (and persist) the baseline for one turn.
+		 * @param {number} turn - the turn being streamed.
+		 * @param {object} usage - session totals at first sight.
+		 * @param {string | null} sessionId - Session identity for the reload path.
+		 * @param {boolean} partial - true when the turn had already settled steps.
+		 */
+		function rememberBaseline(turn, usage, sessionId, partial = false) {
+			usageBaseline = { turn, usage: { ...usage }, partial };
+			if (typeof sessionStorage === 'undefined' || sessionId === null || sessionId === undefined) return;
+			try {
+				sessionStorage.setItem(`${USAGE_STORE_PREFIX}${sessionId}`, JSON.stringify(usageBaseline));
+			} catch {
+				// Storage is best-effort: a denied quota only costs the reload path.
+			}
+		}
+
+		/** Restore a persisted baseline for this session, if it belongs to `turn`. */
+		function restoreBaseline(turn, sessionId) {
+			if (usageBaseline.turn === turn && usageBaseline.usage !== null) return;
+			if (typeof sessionStorage === 'undefined' || sessionId === null || sessionId === undefined) return;
+			try {
+				const raw = sessionStorage.getItem(`${USAGE_STORE_PREFIX}${sessionId}`);
+				if (raw === null) return;
+				const stored = JSON.parse(raw);
+				if (stored?.turn === turn && stored.usage !== null && typeof stored.usage === 'object') {
+					usageBaseline = { turn, usage: stored.usage };
+				}
+			} catch {
+				// A malformed row just means no baseline.
+			}
+		}
+
+		/**
+		 * The running turn's billed usage: session totals now minus the baseline,
+		 * clamped per bucket because a compaction replacement can shrink a total
+		 * mid-turn.
+		 * @param {number | null} turn - the turn being streamed.
+		 * @param {object | null} usage - current session totals.
+		 * @param {boolean} [partial] - true when the turn already has settled steps.
+		 * @returns {{total: number, parts: object, partial: boolean} | null} null without a baseline.
+		 */
+		function turnUsageOf(turn, usage, partial = false) {
+			if (turn === null || usage === null || usage === undefined) return null;
+			restoreBaseline(turn, stripFeed.sessionId);
+			if (usageBaseline.turn !== turn || usageBaseline.usage === null) {
+				rememberBaseline(turn, usage, stripFeed.sessionId, partial);
+				const parts = { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
+				return { total: 0, parts, partial };
+			}
+			const parts = {};
+			for (const key of USAGE_BUCKETS) {
+				const now = typeof usage[key] === 'number' && Number.isFinite(usage[key]) ? usage[key] : 0;
+				const base = typeof usageBaseline.usage[key] === 'number' ? usageBaseline.usage[key] : 0;
+				parts[key] = Math.max(0, now - base);
+			}
+			return { total: billedOf(parts), parts, partial: usageBaseline.partial === true };
+		}
 
 		/**
 		 * The newest turn the projection serves: its clean-sample average (the
@@ -354,15 +442,20 @@ window.__ModuleLoader__.load({
 			return null;
 		}
 
-		/** Billed input plus output tokens of the whole session, or null. */
-		function sessionTokensOf(usage) {
+		/**
+		 * The `tokenUsage` face as a four-bucket record, or null when the session
+		 * reports nothing yet. Kept whole: the turn's delta needs each bucket.
+		 * @param {object | undefined} usage - `turnPerf`'s sibling projection value.
+		 * @returns {object | null} `{uncachedInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens}`.
+		 */
+		function usageTotalOf(usage) {
 			if (usage === null || typeof usage !== 'object') return null;
-			let total = 0;
-			for (const key of ['uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens']) {
+			const record = {};
+			for (const key of USAGE_BUCKETS) {
 				const value = usage[key];
-				if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
+				record[key] = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 			}
-			return total > 0 ? total : null;
+			return billedOf(record) > 0 ? record : null;
 		}
 
 		/** Live-rate series of the open step (one running row exists at a time). */
@@ -433,21 +526,39 @@ window.__ModuleLoader__.load({
 		 * @param {Function} tr - translate face.
 		 * @param {object} digest - Chat digest for this paint.
 		 * @param {object | null} stats - turn stats from the projection.
-		 * @param {number | null} sessionTokens - billed session total.
-		 * @returns {{text: string, turnTokens: number | null, liveTokens: number, sessionTokens: number | null}} segment.
+		 * @returns {{text: string, turnTokens: number | null, liveTokens: number, sessionTokens: number, billed: object | null}} segment.
 		 */
-		function formatUsage(tr, digest, stats, sessionTokens) {
+		function formatUsage(tr, digest, stats) {
 			const liveChars = digest.live === null ? 0 : digest.live.chars;
 			const liveTokens = liveChars > 0 && digest.charsPerToken > 0 ? liveChars / digest.charsPerToken : 0;
-			const sameTurn = stats !== null && digest.live !== null && stats.turn === digest.live.turn;
-			let turnTokens = stats === null ? null : stats.tokens;
-			// A new turn already streaming past a settled row starts its own count.
-			if (liveTokens > 0) turnTokens = sameTurn || turnTokens === null ? (turnTokens ?? 0) + liveTokens : liveTokens;
+			const turn = digest.live !== null && digest.live.turn !== null
+				? digest.live.turn
+				: stats !== null ? stats.turn : null;
+			const billed = turnUsageOf(turn, stripFeed.sessionUsage, stats !== null && stats.turn === turn && (stats.tokens ?? 0) > 0);
+			const sessionTokens = billedOf(stripFeed.sessionUsage);
+			if (billed === null) {
+				// No token-usage projection: fall back to the output-only count.
+				const sameTurn = stats !== null && digest.live !== null && stats.turn === digest.live.turn;
+				let turnTokens = stats === null ? null : stats.tokens;
+				if (liveTokens > 0) turnTokens = sameTurn || turnTokens === null ? (turnTokens ?? 0) + liveTokens : liveTokens;
+				return {
+					text: turnTokens === null || turnTokens <= 0 ? '' : tr('liveUsage', { value: formatCompactTokens(turnTokens) }),
+					turnTokens,
+					liveTokens,
+					sessionTokens,
+					billed: null,
+					partial: false,
+				};
+			}
+			const total = billed.total + liveTokens;
+			const parts = { ...billed.parts, outputTokens: billed.parts.outputTokens + liveTokens };
 			return {
-				text: turnTokens === null || turnTokens <= 0 ? '' : tr('liveUsage', { value: formatCompactTokens(turnTokens) }),
-				turnTokens,
+				text: total <= 0 ? '' : tr('liveUsage', { value: formatCompactTokens(total) }),
+				turnTokens: total,
 				liveTokens,
 				sessionTokens,
+				billed: parts,
+				partial: billed.partial === true,
 			};
 		}
 
@@ -480,13 +591,26 @@ window.__ModuleLoader__.load({
 			}
 			if (state.rate !== null) lines.push(tr('liveNowTip', { tps: formatTps(state.rate), ratio: state.ratio.toFixed(1) }));
 			if (state.usage !== undefined && state.usage.text !== '') {
-				lines.push(tr('liveUsageTip', {
-					turn: formatExact(state.usage.turnTokens ?? 0),
-					live: formatExact(Math.round(state.usage.liveTokens ?? 0)),
-					session: state.usage.sessionTokens === null || state.usage.sessionTokens === undefined
-						? '-'
-						: formatExact(state.usage.sessionTokens),
-				}));
+				const usage = state.usage;
+				const session = usage.sessionTokens > 0 ? formatExact(usage.sessionTokens) : '-';
+				const live = formatExact(Math.round(usage.liveTokens ?? 0));
+				if (usage.billed !== null && usage.billed !== undefined) {
+					lines.push(tr('liveUsageTip', {
+						total: formatExact(Math.round(usage.turnTokens ?? 0)),
+						input: formatExact(usage.billed.uncachedInputTokens),
+						cacheRead: formatExact(usage.billed.cacheReadTokens),
+						cacheWrite: formatExact(usage.billed.cacheWriteTokens),
+						output: formatExact(Math.round(usage.billed.outputTokens)),
+						live,
+						session,
+					}));
+				} else {
+					lines.push(tr('liveUsageTipOutputOnly', {
+						total: formatExact(Math.round(usage.turnTokens ?? 0)),
+						session,
+					}));
+				}
+				if (usage.partial === true) lines.push(tr('liveUsagePartial'));
 			}
 			return lines.join('\n');
 		}
@@ -559,7 +683,7 @@ window.__ModuleLoader__.load({
 			const nowText = rate === null || rate < 0.1
 				? ''
 				: `${tr('liveNow')} ${tr('liveNowSpeed', { tps: formatTps(rate) })}`;
-			const usage = formatUsage(tr, digest, average, stripFeed.sessionTokens);
+			const usage = formatUsage(tr, digest, average);
 			if (leftText === '' && nowText === '' && usage.text === '') {
 				detachStrip();
 				return false;
@@ -651,7 +775,7 @@ window.__ModuleLoader__.load({
 		 * Feed the running strip from the Chat snapshot; renders nothing itself
 		 * (the presenter mounts into the built-in running row's own DOM).
 		 */
-		function RunningStripPublisher({ useChat, useProjection, t }) {
+		function RunningStripPublisher({ useChat, useProjection, sessionId, t }) {
 			const chatHook = typeof useChat === 'function' ? useChat : noChatSnapshot;
 			const json = chatHook((snapshot) => stripDigestJson(snapshot));
 			const projection = typeof useProjection === 'function' ? useProjection('turnPerf') : undefined;
@@ -660,10 +784,11 @@ window.__ModuleLoader__.load({
 			useEffect(() => {
 				stripFeed.digest = typeof json === 'string' && json !== '' ? stripDigestOf(json) : null;
 				stripFeed.average = turnStatsOf(projection);
-				stripFeed.sessionTokens = sessionTokensOf(sessionUsage);
+				stripFeed.sessionUsage = usageTotalOf(sessionUsage);
+				stripFeed.sessionId = typeof sessionId === 'string' ? sessionId : null;
 				stripFeed.t = tr;
 				markPublisherReady();
-			}, [json, tr, projection, sessionUsage]);
+			}, [json, tr, projection, sessionUsage, sessionId]);
 			return null;
 		}
 
@@ -1019,7 +1144,11 @@ window.__ModuleLoader__.load({
 			_paintStrip: paintStrip,
 			_turnStatsOf: turnStatsOf,
 			_formatCompactTokens: formatCompactTokens,
-			_sessionTokensOf: sessionTokensOf,
+			_usageTotalOf: usageTotalOf,
+			_billedOf: billedOf,
+			_turnUsageOf: turnUsageOf,
+			_usageBaseline: () => usageBaseline,
+			_resetUsageBaseline: () => { usageBaseline = { turn: null, usage: null }; },
 		};
 	},
 });
