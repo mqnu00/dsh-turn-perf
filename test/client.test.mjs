@@ -406,6 +406,8 @@ test('running strip paints the previous step beside the clock label', () => {
 		liveDecode: 'decode {value}',
 		livePrevTip: 'Previous step (step {step}): {detail}',
 		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
+		liveUsage: 'Usage {value} tok',
+		liveUsageTip: 'Usage: {turn} tok output this turn (including {live} estimated for the open step) · {session} tok this session',
 	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
 
 	const running = fakeElement('div');
@@ -437,6 +439,8 @@ test('running strip paints the previous step beside the clock label', () => {
 		assert.equal(strip.children[2].hidden, false);
 		assert.equal(strip.children[2].textContent, 'This step ~128 tok/s');
 		assert.match(strip.title, /This step: ~128 tok\/s from 3\.1 chars\/token/);
+		assert.equal(strip.children[4].textContent, 'Usage 80 tok');
+		assert.equal(strip.children[3].textContent, '·');
 
 		// A stall keeps the last rate, then the sliding window pulls it down.
 		api._paintStrip(3400);
@@ -466,12 +470,16 @@ test('running strip publisher feeds the presenter and renders nothing', () => {
 	};
 	const element = entry.component({
 		useChat: (selector) => selector(snapshot),
-		useProjection: () => ({ turns: [{ turn: 2, ttftSamples: 2, ttftSampleMs: 5000, speedSamples: 2, speedSampleMs: 2000, speedSampleTokens: 220 }] }),
+		useProjection: (key) => (key === 'tokenUsage'
+			? { uncachedInputTokens: 900, cacheReadTokens: 300000, cacheWriteTokens: 0, outputTokens: 120000 }
+			: { turns: [{ turn: 2, ttftSamples: 2, ttftSampleMs: 5000, speedSamples: 2, speedSampleMs: 2000, speedSampleTokens: 220, decodeTokens: 4000 }] }),
 		t: (key) => key,
 	});
 	assert.equal(element, null);
 	assert.equal(document.documentElement.dataset.turnPerfReady, '1');
-	assert.deepEqual(api._stripFeed.average, { turn: 2, ttftMs: 2500, tps: 110, steps: 2 });
+	assert.deepEqual(api._stripFeed.average, { turn: 2, ttftMs: 2500, tps: 110, steps: 2, tokens: 4000 });
+	assert.equal(api._stripFeed.average.tokens, 4000);
+	assert.equal(api._stripFeed.sessionTokens, 420900);
 	assert.equal(api._stripFeed.digest.prev.step, 1);
 	assert.deepEqual(api._stripFeed.digest.live, { turn: 2, step: 1, chars: 5 });
 	// Without a Chat or projection seat the feed stays empty instead of throwing.
@@ -494,7 +502,8 @@ test('a stalled stream drops the live half instead of a zero rate', () => {
 		api._paintStrip(1600);
 		const strip = content.lastElementChild;
 		assert.equal(strip.children[2].hidden, true, 'no growth is not a rate');
-		assert.equal(strip.children[1].textContent, '');
+		assert.equal(strip.children[1].textContent, '·', 'the usage segment keeps its own separator');
+		assert.equal(strip.children[4].hidden, false, 'the usage count still shows');
 	} finally {
 		document.querySelector = original;
 		api._stripFeed.digest = null;
@@ -502,16 +511,28 @@ test('a stalled stream drops the live half instead of a zero rate', () => {
 	}
 });
 
+test('compact token counts pick a readable unit', () => {
+	const api = loadClient().factory(fakeRequire());
+	const format = api._formatCompactTokens;
+	assert.equal(format(0), '0');
+	assert.equal(format(940), '940');
+	assert.equal(format(1240), '1.2k');
+	assert.equal(format(12407), '12.4k');
+	assert.equal(format(155000), '155k');
+	assert.equal(format(1280000), '1.28m');
+	assert.equal(format(25100000), '25.1m');
+});
+
 test('turn average skips rows that have no clean samples', () => {
 	const api = loadClient().factory(fakeRequire());
-	assert.equal(api._turnAverageOf(undefined), null);
-	assert.equal(api._turnAverageOf({ turns: [] }), null);
-	assert.equal(api._turnAverageOf({ turns: [{ turn: 1, ttftSamples: 0, speedSamples: 0 }] }), null);
-	const average = api._turnAverageOf({ turns: [
+	assert.equal(api._turnStatsOf(undefined), null);
+	assert.equal(api._turnStatsOf({ turns: [] }), null);
+	assert.equal(api._turnStatsOf({ turns: [{ turn: 1, ttftSamples: 0, speedSamples: 0 }] }), null);
+	const average = api._turnStatsOf({ turns: [
 		{ turn: 1, ttftSamples: 0, ttftSampleMs: 0, speedSamples: 0, speedSampleMs: 0, speedSampleTokens: 0 },
-		{ turn: 2, ttftSamples: 2, ttftSampleMs: 4000, speedSamples: 2, speedSampleMs: 2000, speedSampleTokens: 200 },
+		{ turn: 2, ttftSamples: 2, ttftSampleMs: 4000, speedSamples: 2, speedSampleMs: 2000, speedSampleTokens: 200, decodeTokens: 200 },
 	] });
-	assert.deepEqual(average, { turn: 2, ttftMs: 2000, tps: 100, steps: 2 });
+	assert.deepEqual(average, { turn: 2, ttftMs: 2000, tps: 100, steps: 2, tokens: 200 });
 });
 
 test('the left half falls back to the turn average when a step has no timestamps', () => {
@@ -532,6 +553,8 @@ test('the left half falls back to the turn average when a step has no timestamps
 		livePrevTip: 'Previous step (step {step}): {detail}',
 		liveTurnTip: "This turn's average ({steps} samples): {detail}",
 		liveNowTip: 'This step: ~{tps} tok/s from {ratio} chars/token',
+		liveUsage: 'Usage {value} tok',
+		liveUsageTip: 'Usage: {turn} tok output this turn (including {live} estimated for the open step) · {session} tok this session',
 	}[key].replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name]))));
 	try {
 		api._stripFeed.t = tr;
@@ -547,7 +570,7 @@ test('the left half falls back to the turn average when a step has no timestamps
 			legacy: { nodes: [untimed], partial: { turn: 1, step: 3, blocks: [{ kind: 'reasoning', text: 'a'.repeat(120) }] } },
 		});
 		assert.equal(api._stripFeed.digest.prev, null, 'untimed nodes cannot produce a step reading');
-		api._stripFeed.average = { turn: 1, ttftMs: 2400, tps: 126.5, steps: 2 };
+		api._stripFeed.average = { turn: 1, ttftMs: 2400, tps: 126.5, steps: 2, tokens: 9000 };
 		api._paintStrip(1000);
 		const strip = content.lastElementChild;
 		assert.equal(strip.children[0].textContent, 'This turn TTFT 2.40s · 127 tok/s');

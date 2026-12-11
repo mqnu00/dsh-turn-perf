@@ -56,6 +56,8 @@ window.__ModuleLoader__.load({
 			liveSpeed: '{tps} tok/s',
 			liveNowSpeed: '~{tps} tok/s',
 			liveTokens: '{count} tok 输出',
+			liveUsage: '用量 {value} tok',
+			liveUsageTip: '用量：本轮输出 {turn} tok（含本步实时估算 {live}）· 会话累计 {session} tok',
 			liveDecode: '解码 {value}',
 			livePrevTip: '上一步（第 {step} 步）：{detail}',
 			liveTurnTip: '本轮平均（{steps} 个样本）：{detail}（上一步的逐字时间戳只有亲眼看过那一步的流才在浏览器里，重连后读不到，所以这里退回本轮平均）',
@@ -90,6 +92,8 @@ window.__ModuleLoader__.load({
 			liveSpeed: '{tps} tok/s',
 			liveNowSpeed: '~{tps} tok/s',
 			liveTokens: '{count} tok out',
+			liveUsage: 'Usage {value} tok',
+			liveUsageTip: 'Usage: {turn} tok output this turn (including {live} estimated for the open step) · {session} tok this session',
 			liveDecode: 'decode {value}',
 			livePrevTip: 'Previous step (step {step}): {detail}',
 			liveTurnTip: "This turn's average ({steps} samples): {detail} (a step's first-token timestamp only exists in a browser that watched that step stream, so it falls back to the turn average after a reconnect)",
@@ -105,6 +109,17 @@ window.__ModuleLoader__.load({
 		/** Exact-ish integer grouping for token counts in the dialog. */
 		function formatExact(value) {
 			return Math.round(Number.isFinite(value) ? value : 0).toLocaleString('en-US');
+		}
+
+		/** Compact token count with a unit: 940, 1.2k, 12.4k, 155k, 1.28m. */
+		function formatCompactTokens(value) {
+			if (!Number.isFinite(value) || value <= 0) return '0';
+			const rounded = Math.round(value);
+			if (rounded < 1000) return String(rounded);
+			if (rounded < 10000) return `${(rounded / 1000).toFixed(1)}k`;
+			if (rounded < 100000) return `${(rounded / 1000).toFixed(1)}k`;
+			if (rounded < 1000000) return `${Math.round(rounded / 1000)}k`;
+			return `${(rounded / 1000000).toFixed(rounded >= 10000000 ? 1 : 2)}m`;
 		}
 
 		/** Compact throughput; one decimal is enough below 100 tok/s. */
@@ -298,19 +313,23 @@ window.__ModuleLoader__.load({
 			return json === digestMemo.json ? digestMemo.value : JSON.parse(json);
 		}
 
-		/** Publisher → presenter hand-off: digest, this turn's durable average, translate face. */
-		const stripFeed = { digest: null, average: null, t: null };
+		/** Publisher → presenter hand-off: digest, turn stats, session tokens, translate face. */
+		const stripFeed = { digest: null, average: null, sessionTokens: null, t: null };
 
 		/**
-		 * Clean-sample average of the newest turn the projection serves: the durable
-		 * fallback for the left half. A step's first-token time only exists in the
-		 * browser that watched it stream (`finalNode.timing` is a client-observed
-		 * value), so after a reconnect every settled step reads as untimed and the
-		 * exact reading disappears — the projection keeps it on the Host.
+		 * The newest turn the projection serves: its clean-sample average (the
+		 * durable fallback for the left half) and its settled output tokens (the
+		 * base of the running usage count).
+		 *
+		 * A step's first-token time only exists in the browser that watched it
+		 * stream (`finalNode.timing` is a client-observed value), so after a
+		 * reconnect every settled step reads as untimed and the exact reading
+		 * disappears — the projection keeps the average and the token sum on the
+		 * Host.
 		 * @param {object | undefined} projection - `turnPerf` value.
-		 * @returns {object | null} `{turn, ttftMs, tps, steps}` or null.
+		 * @returns {object | null} `{turn, ttftMs, tps, steps, tokens}` or null.
 		 */
-		function turnAverageOf(projection) {
+		function turnStatsOf(projection) {
 			const rows = projection?.turns;
 			if (!Array.isArray(rows)) return null;
 			for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -322,10 +341,28 @@ window.__ModuleLoader__.load({
 				const tps = typeof row.speedSampleMs === 'number' && row.speedSamples > 0 && row.speedSampleMs > 0
 					? row.speedSampleTokens / (row.speedSampleMs / 1000)
 					: null;
-				if (ttftMs === null && tps === null) continue;
-				return { turn: typeof row.turn === 'number' ? row.turn : null, ttftMs, tps, steps: row.ttftSamples ?? 0 };
+				const tokens = typeof row.decodeTokens === 'number' && row.decodeTokens > 0 ? row.decodeTokens : null;
+				if (ttftMs === null && tps === null && tokens === null) continue;
+				return {
+					turn: typeof row.turn === 'number' ? row.turn : null,
+					ttftMs,
+					tps,
+					steps: row.ttftSamples ?? 0,
+					tokens,
+				};
 			}
 			return null;
+		}
+
+		/** Billed input plus output tokens of the whole session, or null. */
+		function sessionTokensOf(usage) {
+			if (usage === null || typeof usage !== 'object') return null;
+			let total = 0;
+			for (const key of ['uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens']) {
+				const value = usage[key];
+				if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
+			}
+			return total > 0 ? total : null;
 		}
 
 		/** Live-rate series of the open step (one running row exists at a time). */
@@ -388,6 +425,32 @@ window.__ModuleLoader__.load({
 			return detail === '' ? '' : `${tr('livePrev')} ${detail}`;
 		}
 
+		/**
+		 * Third segment: output tokens this turn has produced so far. Settled steps
+		 * come from the projection; the open step is the same character estimate
+		 * the live rate uses, so the count climbs while it streams and snaps to the
+		 * provider's number when the step assembles.
+		 * @param {Function} tr - translate face.
+		 * @param {object} digest - Chat digest for this paint.
+		 * @param {object | null} stats - turn stats from the projection.
+		 * @param {number | null} sessionTokens - billed session total.
+		 * @returns {{text: string, turnTokens: number | null, liveTokens: number, sessionTokens: number | null}} segment.
+		 */
+		function formatUsage(tr, digest, stats, sessionTokens) {
+			const liveChars = digest.live === null ? 0 : digest.live.chars;
+			const liveTokens = liveChars > 0 && digest.charsPerToken > 0 ? liveChars / digest.charsPerToken : 0;
+			const sameTurn = stats !== null && digest.live !== null && stats.turn === digest.live.turn;
+			let turnTokens = stats === null ? null : stats.tokens;
+			// A new turn already streaming past a settled row starts its own count.
+			if (liveTokens > 0) turnTokens = sameTurn || turnTokens === null ? (turnTokens ?? 0) + liveTokens : liveTokens;
+			return {
+				text: turnTokens === null || turnTokens <= 0 ? '' : tr('liveUsage', { value: formatCompactTokens(turnTokens) }),
+				turnTokens,
+				liveTokens,
+				sessionTokens,
+			};
+		}
+
 		/** "本轮 首字 2.4s · 126 tok/s" when that step's timestamps are unavailable. */
 		function formatTurnAverage(tr, average) {
 			const detail = formatReading(tr, average);
@@ -416,6 +479,15 @@ window.__ModuleLoader__.load({
 				lines.push(tr('liveTurnTip', { steps: state.average.steps, detail: formatReading(tr, state.average) }));
 			}
 			if (state.rate !== null) lines.push(tr('liveNowTip', { tps: formatTps(state.rate), ratio: state.ratio.toFixed(1) }));
+			if (state.usage !== undefined && state.usage.text !== '') {
+				lines.push(tr('liveUsageTip', {
+					turn: formatExact(state.usage.turnTokens ?? 0),
+					live: formatExact(Math.round(state.usage.liveTokens ?? 0)),
+					session: state.usage.sessionTokens === null || state.usage.sessionTokens === undefined
+						? '-'
+						: formatExact(state.usage.sessionTokens),
+				}));
+			}
 			return lines.join('\n');
 		}
 
@@ -428,7 +500,7 @@ window.__ModuleLoader__.load({
 		}
 
 		/** DOM parts of the single strip, built on first paint. */
-		const stripParts = { root: null, prev: null, sep: null, now: null };
+		const stripParts = { root: null, prev: null, sep: null, now: null, sep2: null, usage: null };
 
 		/** Build (once) and attach the strip to the running label. */
 		function attachStrip(content) {
@@ -436,20 +508,19 @@ window.__ModuleLoader__.load({
 				const root = document.createElement('span');
 				root.className = 'dtp_live';
 				root.setAttribute('data-turn-perf-live', '');
-				const prev = document.createElement('span');
-				prev.className = 'dtp_liveSeg';
-				const sep = document.createElement('span');
-				sep.className = 'dtp_liveSep';
-				sep.textContent = '·';
-				const now = document.createElement('span');
-				now.className = 'dtp_liveSeg';
-				root.appendChild(prev);
-				root.appendChild(sep);
-				root.appendChild(now);
+				const make = (className, text) => {
+					const node = document.createElement('span');
+					node.className = className;
+					if (text !== undefined) node.textContent = text;
+					root.appendChild(node);
+					return node;
+				};
 				stripParts.root = root;
-				stripParts.prev = prev;
-				stripParts.sep = sep;
-				stripParts.now = now;
+				stripParts.prev = make('dtp_liveSeg');
+				stripParts.sep = make('dtp_liveSep', '·');
+				stripParts.now = make('dtp_liveSeg');
+				stripParts.sep2 = make('dtp_liveSep', '·');
+				stripParts.usage = make('dtp_liveSeg dtp_liveUsage');
 			}
 			if (stripParts.root.parentNode !== content) content.appendChild(stripParts.root);
 			return stripParts;
@@ -488,16 +559,20 @@ window.__ModuleLoader__.load({
 			const nowText = rate === null || rate < 0.1
 				? ''
 				: `${tr('liveNow')} ${tr('liveNowSpeed', { tps: formatTps(rate) })}`;
-			if (leftText === '' && nowText === '') {
+			const usage = formatUsage(tr, digest, average, stripFeed.sessionTokens);
+			if (leftText === '' && nowText === '' && usage.text === '') {
 				detachStrip();
 				return false;
 			}
 			const parts = attachStrip(content);
 			parts.prev.textContent = leftText;
 			parts.prev.hidden = leftText === '';
-			parts.sep.textContent = leftText !== '' && nowText !== '' ? '·' : '';
+			parts.sep.textContent = leftText !== '' && (nowText !== '' || usage.text !== '') ? '·' : '';
 			parts.now.textContent = nowText;
 			parts.now.hidden = nowText === '';
+			parts.sep2.textContent = nowText !== '' && usage.text !== '' ? '·' : '';
+			parts.usage.textContent = usage.text;
+			parts.usage.hidden = usage.text === '';
 			parts.root.title = formatStripTitle(tr, {
 				prev,
 				prevText,
@@ -505,6 +580,7 @@ window.__ModuleLoader__.load({
 				averageText,
 				rate,
 				ratio: digest.charsPerToken,
+				usage,
 			});
 			return true;
 		}
@@ -579,13 +655,15 @@ window.__ModuleLoader__.load({
 			const chatHook = typeof useChat === 'function' ? useChat : noChatSnapshot;
 			const json = chatHook((snapshot) => stripDigestJson(snapshot));
 			const projection = typeof useProjection === 'function' ? useProjection('turnPerf') : undefined;
+			const sessionUsage = typeof useProjection === 'function' ? useProjection('tokenUsage') : undefined;
 			const tr = typeof t === 'function' ? t : null;
 			useEffect(() => {
 				stripFeed.digest = typeof json === 'string' && json !== '' ? stripDigestOf(json) : null;
-				stripFeed.average = turnAverageOf(projection);
+				stripFeed.average = turnStatsOf(projection);
+				stripFeed.sessionTokens = sessionTokensOf(sessionUsage);
 				stripFeed.t = tr;
 				markPublisherReady();
-			}, [json, tr, projection]);
+			}, [json, tr, projection, sessionUsage]);
 			return null;
 		}
 
@@ -896,6 +974,7 @@ window.__ModuleLoader__.load({
 			'.dtp_liveSeg{min-width:0;overflow:hidden;text-overflow:ellipsis}',
 			'.dtp_liveSeg[hidden]{display:none}',
 			'.dtp_liveSep{opacity:.55}',
+			'.dtp_liveUsage{font-variant-numeric:tabular-nums;white-space:nowrap}',
 			'@media (width<=520px){.dtp_live{display:none}}',
 		].join('\n');
 
@@ -938,7 +1017,9 @@ window.__ModuleLoader__.load({
 			_stripDigest: stripDigest,
 			_stripFeed: stripFeed,
 			_paintStrip: paintStrip,
-			_turnAverageOf: turnAverageOf,
+			_turnStatsOf: turnStatsOf,
+			_formatCompactTokens: formatCompactTokens,
+			_sessionTokensOf: sessionTokensOf,
 		};
 	},
 });
